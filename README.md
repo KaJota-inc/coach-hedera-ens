@@ -43,9 +43,24 @@ npm run agent -- "how should I price my product?"   # terminal 2: the paying age
 
 The server itself stays dependency-free; only the agent uses `@hashgraph/sdk`.
 
+### First real paid call (Hedera testnet, 6 Dec 2026)
+
+```text
+[1/4] GET http://localhost:4021/api/coach?q=how%20should%20I%20price%20my%20product%3F
+[2/4] 402 Payment Required: 10000000 tinybar to 0.0.11768485 on hedera-testnet
+[3/4] Paid: SUCCESS — tx 0.0.11768477@1796594177.506864386
+[4/4] 200 OK — Coach: for "how should I price my product?" — pick one metric for this week, ...
+X-PAYMENT-RESPONSE: {"settled":true,"network":"hedera-testnet","txId":"0.0.11768477-1796594177-506864386","paid":10000000}
+```
+
+- On HashScan: [0.0.11768477@1796594177.506864386](https://hashscan.io/testnet/transaction/1796594182.209422104): `SUCCESS`, 0.1 ℏ from the agent (0.0.11768477) to Coach (0.0.11768485), memo `coach-x402 payment`, network fee 0.00199675 ℏ (≈ $0.0001).
+- Replay check: resending the same transaction id returns `402 {"error":"payment already used"}`.
+
 ## Status — honest scope
 
-This is a minimal submission built in the final hour of the event. Working: the 402 handshake, transaction-id parsing, mirror-node verification logic, replay guard, and unit tests with a stubbed mirror node. Not yet done: an end-to-end paid call recorded on testnet, an autonomous paying-agent client, and the planned ENS name (`coach.kajota.eth`) for agent discovery.
+The submission (branch `main`) was a minimal build from the final hour of the event: the 402 handshake, transaction-id parsing, mirror-node verification logic, replay guard, and unit tests with a stubbed mirror node.
+
+Added after submission on this branch: the autonomous paying agent and a real end-to-end paid call on Hedera testnet (above). Still not done: a public deployment (the server runs locally) and the planned ENS name (`coach.kajota.eth`) for agent discovery.
 
 ## AI tools disclosure
 
