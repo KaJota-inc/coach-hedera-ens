@@ -1,0 +1,34 @@
+# Coach x402 on Hedera
+
+A pay-per-call AI coaching endpoint where an agent pays per request in HBAR on **Hedera testnet**, using the x402 "HTTP 402 Payment Required" pattern.
+
+Built from scratch for **ETHGlobal Agentic Markets** (Dec 2026).
+
+## How it works
+
+1. A client (human or agent) calls `GET /api/coach?q=...`.
+2. The server answers **402 Payment Required** with machine-readable payment requirements: network `hedera-testnet`, asset HBAR, price, and the `payTo` account.
+3. The client sends the HBAR transfer on Hedera testnet and retries with header `X-PAYMENT: <transaction id>`.
+4. The server verifies the payment against the **public Hedera mirror node** (`/api/v1/transactions/{id}`): result must be `SUCCESS`, and the transfer to `payTo` must cover the price. Each transaction id buys exactly one call (replay guard).
+5. On success it returns the answer plus an `X-PAYMENT-RESPONSE` header with the settlement details.
+
+No facilitator, no private keys on the server, no dependencies: the mirror node is the source of truth.
+
+## Run
+
+```bash
+HEDERA_PAYEE_ACCOUNT=0.0.xxxxx node server.mjs
+curl -i "http://localhost:4021/api/coach?q=how%20do%20I%20price%20my%20product"   # → 402 + requirements
+curl -i -H "X-PAYMENT: 0.0.yyyy@1733500000.123456789" "http://localhost:4021/api/coach?q=..."
+node test.mjs   # unit checks with a stubbed mirror node
+```
+
+Requires Node 18+ (built-in `fetch`).
+
+## Status — honest scope
+
+This is a minimal submission built in the final hour of the event. Working: the 402 handshake, transaction-id parsing, mirror-node verification logic, replay guard, and unit tests with a stubbed mirror node. Not yet done: an end-to-end paid call recorded on testnet, an autonomous paying-agent client, and the planned ENS name (`coach.kajota.eth`) for agent discovery.
+
+## AI tools disclosure
+
+Planning and code were written with Claude Code (Anthropic) as a pair programmer.
