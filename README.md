@@ -4,6 +4,10 @@ A pay-per-call AI coaching endpoint where an agent pays per request in HBAR on *
 
 Built from scratch for **ETHGlobal Agentic Markets** (Dec 2026).
 
+**Demo video:** https://youtu.be/zUAZzEKEctE
+
+![How a paid call works](docs/screenshots/screenshot-2-how-it-works.png)
+
 ## How it works
 
 1. A client (human or agent) calls `GET /api/coach?q=...`.
@@ -20,7 +24,7 @@ No facilitator, no private keys on the server, no dependencies: the mirror node 
 HEDERA_PAYEE_ACCOUNT=0.0.xxxxx node server.mjs
 curl -i "http://localhost:4021/api/coach?q=how%20do%20I%20price%20my%20product"   # → 402 + requirements
 curl -i -H "X-PAYMENT: 0.0.yyyy@1733500000.123456789" "http://localhost:4021/api/coach?q=..."
-node test.mjs   # unit checks with a stubbed mirror node
+npm test        # unit checks with a stubbed mirror node
 ```
 
 Requires Node 18+ (built-in `fetch`).
@@ -32,3 +36,8 @@ This is a minimal submission built in the final hour of the event. Working: the 
 ## AI tools disclosure
 
 Planning and code were written with Claude Code (Anthropic) as a pair programmer.
+
+## Screenshots
+
+![402 response](docs/screenshots/screenshot-1-402-response.png)
+![Verified live against the mirror node](docs/screenshots/screenshot-3-verified-live.png)
