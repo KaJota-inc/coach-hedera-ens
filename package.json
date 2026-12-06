@@ -4,7 +4,17 @@
   "description": "Pay-per-call agent endpoint: x402-style payments settled on Hedera testnet",
   "type": "module",
   "main": "server.mjs",
-  "scripts": { "start": "node server.mjs", "test": "node test.mjs" },
-  "engines": { "node": ">=18" },
-  "license": "MIT"
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node test.mjs",
+    "agent": "node --env-file=.env agent.mjs",
+    "setup-payee": "node --env-file=.env setup-payee.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@hashgraph/sdk": "^2.81.0"
+  }
 }

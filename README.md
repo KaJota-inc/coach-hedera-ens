@@ -29,6 +29,20 @@ npm test        # unit checks with a stubbed mirror node
 
 Requires Node 18+ (built-in `fetch`).
 
+## Paying agent (post-submission branch)
+
+`agent.mjs` is an autonomous client: it asks Coach a question, receives the 402, checks the price against its own spend cap, pays in HBAR on Hedera testnet with the Hedera SDK, then retries with the transaction id (waiting out mirror-node lag) and prints the answer plus a HashScan link.
+
+```bash
+cp .env.example .env              # add your testnet account from portal.hedera.com
+npm install
+npm run setup-payee               # creates the account Coach is paid into; add it to .env
+npm start                         # terminal 1: the Coach server
+npm run agent -- "how should I price my product?"   # terminal 2: the paying agent
+```
+
+The server itself stays dependency-free; only the agent uses `@hashgraph/sdk`.
+
 ## Status — honest scope
 
 This is a minimal submission built in the final hour of the event. Working: the 402 handshake, transaction-id parsing, mirror-node verification logic, replay guard, and unit tests with a stubbed mirror node. Not yet done: an end-to-end paid call recorded on testnet, an autonomous paying-agent client, and the planned ENS name (`coach.kajota.eth`) for agent discovery.
