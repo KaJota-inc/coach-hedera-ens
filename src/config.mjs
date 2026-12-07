@@ -32,6 +32,16 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   };
 
   const payee = canonicalAccount((env.HEDERA_PAYEE_ACCOUNT ?? "").trim());
+  // Team accounts are excluded from revenue and receive sweeps, so neither Coach itself nor a system account
+  // (fee collection 0.0.98, staking rewards 0.0.800, nodes) may be one: that would hide fees or rewards.
+  const teamAccounts = () => {
+    const ids = accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS);
+    for (const id of ids) {
+      if (id === payee) errors.push(`TEAM_ACCOUNTS must not include Coach's own account ${id}`);
+      else if (ACCOUNT_ID.test(id) && Number(id.split(".")[2]) <= 1000) errors.push(`TEAM_ACCOUNTS has a system account ${id} (0.0.1-0.0.1000)`);
+    }
+    return ids;
+  };
   if (!ACCOUNT_ID.test(payee) || payee === "0.0.0") {
     errors.push("HEDERA_PAYEE_ACCOUNT must be the Hedera account id Coach is paid into, e.g. 0.0.1234 (create one with: npm run setup-payee)");
   } else if (Number(payee.split(".")[2]) <= 1000) {
@@ -59,7 +69,7 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     usedTxIdsFile: env.USED_TXIDS_FILE || "./data/used-txids.json",
     proofsPerMinute: int("PROOFS_PER_MIN", 30),      // per client IP; the agent needs at most ~15/min
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ""),
-    teamAccounts: accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS),
+    teamAccounts: teamAccounts(),
     inputSellers: accountList("INPUT_SELLERS", env.INPUT_SELLERS), // accounts Coach buys its inputs from
     ledgerTopicId: accountList("LEDGER_TOPIC_ID", env.LEDGER_TOPIC_ID)[0] ?? null, // HCS topic for Coach's ledger
     publicUrl: (env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "") || null,  // e.g. https://kajota-hub.onrender.com/coach-hedera

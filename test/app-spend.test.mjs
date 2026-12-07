@@ -5,7 +5,7 @@ import { after, describe, it } from "node:test";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { createApp } from "../src/app.mjs";
 import { parsePrivateKey } from "../src/wallet.mjs";
-import { NOW, memoB64, nonceAt, proof, quietLog, stubMirror, testConfig, txRecord } from "./helpers.mjs";
+import { NOW, PAYEE, memoB64, nonceAt, proof, quietLog, stubMirror, testConfig, txRecord } from "./helpers.mjs";
 
 const SELLER = "0.0.11716689";
 const HBAR = 100_000_000;
@@ -28,7 +28,7 @@ async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, s
       return new Response(JSON.stringify({ choices: [{ message: { content: "Bought answer." } }] }), { status: 200,
         headers: { "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: "0.0.7162784@1.2", network: "hedera:testnet" }) } });
     }
-    if (url.includes("/api/v1/accounts/") && !url.includes("0.0.9?")) {
+    if (url.includes(`/api/v1/accounts/${PAYEE}?`)) { // Coach's own balance; payer keys come from the stub mirror
       return { ok: true, status: 200, json: async () => ({ balance: { balance }, key: { _type: "ECDSA_SECP256K1", key: "" } }) };
     }
     return mirror(input, init);
@@ -90,11 +90,11 @@ describe("HTTP: every paid call is entered in the ledger", () => {
   it("records revenue, the input bought, the price and the source; team payers are marked", async () => {
     const entries = [];
     const ledger = { record: (e) => entries.push(e), status: () => ({ published: entries.length }) };
-    const app = await start({ ledger, env: { TEAM_ACCOUNTS: "0.0.9" } });
-    await app.payFor("0.0.9-1-320");
+    const app = await start({ ledger, env: { TEAM_ACCOUNTS: "0.0.4009" } });
+    await app.payFor("0.0.4009-1-320");
     assert.equal(entries.length, 1);
     const e = entries[0];
-    assert.deepEqual(e.revenue, { tx: "0.0.9-1-000000320", payer: "0.0.9", tinybar: 10_000_000, team: true });
+    assert.deepEqual(e.revenue, { tx: "0.0.4009-1-000000320", payer: "0.0.4009", tinybar: 10_000_000, team: true });
     assert.deepEqual(e.input, { tx: "0.0.7162784@1.2", tinybar: 6_160_041, seller: SELLER });
     assert.deepEqual([e.type, e.price, e.source], ["call", 10_000_000, "x402:nvidia/nemotron-3.5-bolt"]);
     assert.equal((await (await app.get("/api/status")).json()).ledger.published, 1);
@@ -109,8 +109,8 @@ describe("HTTP: ledger entries agree with the books (re-review findings)", () =>
   };
   it("marks an entry 'team' when a team account is debited, even if an outsider paid the fee", async () => {
     const entries = [];
-    const app = await start({ ledger: { record: (e) => entries.push(e), status: () => ({}) }, env: { TEAM_ACCOUNTS: "0.0.77" } });
-    const res = await redeem(app, "0.0.9-1-340", [{ account: "0.0.5005", amount: 10_000_000 }, { account: "0.0.77", amount: -10_000_000 }, { account: "0.0.9", amount: -5 }]);
+    const app = await start({ ledger: { record: (e) => entries.push(e), status: () => ({}) }, env: { TEAM_ACCOUNTS: "0.0.7777" } });
+    const res = await redeem(app, "0.0.9-1-340", [{ account: "0.0.5005", amount: 10_000_000 }, { account: "0.0.7777", amount: -10_000_000 }, { account: "0.0.9", amount: -5 }]);
     assert.equal(res.status, 200);
     assert.equal(entries[0].revenue.team, true);
   });

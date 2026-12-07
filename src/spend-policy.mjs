@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 const HBAR_ASSET = "0.0.0";
 const BALANCE_LAG_MS = 60_000; // the mirror node shows a settled purchase in the balance only after a few seconds
 const RECENT = 50;
+const SAVE_RETRY_MS = 5_000; // while the disk cannot be written, retry at most this often
 
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -25,6 +26,7 @@ export function createSpendPolicy({
 }) {
   const allowed = new Set(allowedPayTo);
   let unsaved = false; // the last write of the state failed: a restart would forget today's spend, so stop buying
+  let lastAttempt = -Infinity;
   let state = load();
   persist(); // a write probe at boot: if the disk cannot be written, Coach starts with buying off
   let inFlight = 0;
@@ -46,6 +48,7 @@ export function createSpendPolicy({
   }
   function corrupt(why) {
     log.error(`spend state ${stateFile} unreadable (${why}): treating today as fully spent`);
+    try { renameSync(stateFile, `${stateFile}.corrupt-${now()}`); } catch { /* unreadable or absent: nothing to keep */ }
     return { ...fresh(), spentTinybar: dailyCapTinybar };
   }
   function persist() {
@@ -54,8 +57,18 @@ export function createSpendPolicy({
       mkdirSync(dirname(stateFile), { recursive: true });
       writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
       renameSync(`${stateFile}.tmp`, stateFile);
+      if (unsaved) log.warn?.("spend state saved again: buying may resume");
       unsaved = false;
-    } catch (e) { unsaved = true; log.error(`spend state not persisted, buying stops until it is: ${e.message}`); }
+    } catch (e) {
+      if (!unsaved) log.error(`spend state not persisted, buying stops until it is: ${e.message}`); // once per outage
+      unsaved = true;
+    }
+  }
+  // While unsaved, retry the save (throttled: the 402 quote path calls mode() on every request).
+  function retrySave() {
+    if (!unsaved || now() - lastAttempt < SAVE_RETRY_MS) return;
+    lastAttempt = now();
+    persist();
   }
   function roll() {
     const d = dayOf(now());
@@ -88,7 +101,7 @@ export function createSpendPolicy({
     if (paused) return { mode: "shutdown", reason: "paused by the operator" };
     if (!Number.isFinite(balanceTinybar)) return { mode: "frugal", reason: "balance unknown" };
     if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };
-    if (unsaved) persist(); // retry: once the disk is writable again, buying resumes by itself
+    retrySave(); // once the disk is writable again, buying resumes by itself
     if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
     if (balanceTinybar - inFlight - recentlySettled() < reserveFloorTinybar + maxPerCallTinybar) return { mode: "frugal", reason: "balance near the reserve floor" };
     if (state.spentTinybar + inFlight + maxPerCallTinybar > dailyCapTinybar) return { mode: "frugal", reason: "daily spend cap reached" };
@@ -100,7 +113,7 @@ export function createSpendPolicy({
     roll();
     const no = (reason) => ({ ok: false, reason });
     if (paused) return no("paused");
-    if (unsaved) persist();
+    retrySave();
     if (unsaved) return no("state_not_persisted");
     if (!allowed.has(payTo)) return no("seller_not_allowed");
     if (!(Number.isSafeInteger(amount) && amount > 0)) return no("bad_amount");

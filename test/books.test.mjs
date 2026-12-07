@@ -86,6 +86,20 @@ describe("books: records the re-review found hidden", () => {
     const net = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_005 }, { account: "0.0.4444", amount: 1_500 }, { account: T1, amount: -500 }, { account: "0.0.98", amount: 5 }] });
     assert.equal(summarise([net], { teamAccounts: [T1, T2] }).costs.totalTinybar, 1_005);
   });
+  it("a team credit funded from elsewhere (another signer, a staking reward) cannot hide Coach's payment", () => {
+    const A = "0.0.11768477";
+    const funded = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -105 }, { account: "0.0.4444", amount: 100 },
+      { account: "0.0.5555", amount: -100 }, { account: A, amount: 100 }, { account: "0.0.98", amount: 5 }] });
+    const reward = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -105 }, { account: "0.0.4444", amount: 100 },
+      { account: "0.0.800", amount: -100 }, { account: A, amount: 100 }, { account: "0.0.98", amount: 5 }] });
+    for (const tx of [funded, reward]) {
+      const b = summarise([tx]);
+      assert.deepEqual([b.costs.totalTinybar, b.rows.filter((r) => r.kind === "excluded").length], [105, 0]);
+    }
+    // A genuine sweep with its fee still excludes the withdrawal and counts only the fee.
+    const real = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -105 }, { account: A, amount: 100 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([real]).costs.totalTinybar, 5);
+  });
   it("names the team account on a withdrawal row, and the real recipient on a cost row outside sweeps", () => {
     const sweep = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -3_000_000_005 }, { account: "0.0.11768477", amount: 1_000_000_000 }, { account: "0.0.4444", amount: 2_000_000_000 }, { account: "0.0.98", amount: 5 }] });
     assert.equal(summarise([sweep]).rows.find((r) => r.kind === "excluded").to, "0.0.11768477");

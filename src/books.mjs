@@ -48,12 +48,16 @@ function classify(tx, { account, priceTinybar, isRedeemed, team, sellers }) {
   if (net < 0) {
     let out = -net;
     const rows = [];
-    // A sweep memo excludes only what the team's accounts gained, net: a credit one team account funds from
-    // another (a shuffle) is not money from Coach and must not hide Coach's payment to anyone else.
+    // A sweep memo excludes only money that provably reached the team. A netted transfer list cannot say whose
+    // HBAR went where, so assume the worst: Coach's outflow first covers every non-team credit (outsiders, fees,
+    // staking accounts, anything), and only the rest counts as a withdrawal. So neither a team-to-team shuffle
+    // nor a team credit funded from elsewhere (another signer, a staking reward) can hide a payment to anyone
+    // else. (A transfer list sums to zero, so the rest, out - others, is the team's net gain less any other
+    // debits: it never exceeds what the team received.)
     const sweep = memo.startsWith(SWEEP_MEMO_PREFIX);
     if (sweep) {
-      const teamNet = (tx.transfers ?? []).filter((t) => team.has(t.account)).reduce((x, t) => x + t.amount, 0);
-      const toTeam = Math.min(out, Math.max(0, teamNet));
+      const others = (tx.transfers ?? []).filter((t) => t.amount > 0 && t.account !== account && !team.has(t.account)).reduce((x, t) => x + t.amount, 0);
+      const toTeam = Math.max(0, out - others);
       const teamTo = (tx.transfers ?? []).filter((t) => t.amount > 0 && team.has(t.account)).sort((a, b) => b.amount - a.amount)[0]?.account ?? null;
       if (toTeam > 0) rows.push({ ...base, to: teamTo, kind: "excluded", reason: "withdrawal to owner", amount: toTeam });
       out -= toTeam;

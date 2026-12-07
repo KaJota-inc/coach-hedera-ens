@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (123 of 123 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (130 of 130 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -117,9 +117,9 @@ The sixth, v1 quotes rejected at deploy, is listed under known limits.
 A second, fresh review of those fixes found that three of them were incomplete. All are now closed, each with a test built from the reviewer's probe:
 - **Fee-payer guard.** It compared strings, but the signer parses `0.0.05005` or `0.0.5005-abcde` as Coach. Only a canonical account other than Coach is now accepted, and a missing fee payer is rejected.
 - **Books deduplication.** Rows were deduplicated by transaction id, so a failed duplicate record could hide the real fee. Rows are now deduplicated by consensus record. Scheduled executions, which move real HBAR, are kept as costs.
-- **Sweeps.** Only what the team's accounts gain, net, is excluded, so a team-to-team shuffle in the same transaction cannot hide a payment to anyone else; the rest of the outflow, and the sweep's network fee, are costs. (A third review caught the shuffle.)
+- **Sweeps.** Coach's outflow first covers every non-team credit in the transaction (outsiders, fees, staking accounts); only the rest counts as a withdrawal. Neither a team-to-team shuffle nor a team credit funded from elsewhere, such as a staking reward, can hide a payment to anyone else. Third and fourth reviews each found a way around the earlier versions of this rule. One known over-count remains: when a team account pays a sweep's fee, that fee is charged to Coach. It overstates costs and hides nothing.
 
-That review also found two smaller issues, both fixed. First, an operator pause dropped ledger entries for calls Coach still served. Second, the ledger's team flag disagreed with the books. Separately, a failed save of the spend state now stops buying until a save succeeds. Coach retries the save on every status check and probes the disk at boot, so neither a restart nor a transient disk error can lose the day's spend.
+That review also found two smaller issues, both fixed. First, an operator pause dropped ledger entries for calls Coach still served. Second, the ledger's team flag disagreed with the books. Separately, a failed save of the spend state now stops buying until a save succeeds. Coach retries the save at most every 5 s, logs an outage once, probes the disk at boot, and keeps a copy of any state file it cannot trust, so neither a restart nor a transient disk error can lose the day's spend. `TEAM_ACCOUNTS` now rejects Coach's own account and system accounts (0.0.1–0.0.1000), either of which would hide fees or rewards.
 
 | Attack or failure | Defence |
 |---|---|
@@ -186,7 +186,7 @@ Then set the host's secret env: `HEDERA_PAYEE_ACCOUNT`, `COACH_ACCOUNT_KEY`, `LE
 | `LEDGER_TOPIC_ID` | unset | HCS topic for the ledger |
 | `PUBLIC_URL`, `AGENT_ID` | unset | For the ERC-8004 registration file |
 | `PAUSED` | off | Stop quoting (graceful shutdown) |
-| `TEAM_ACCOUNTS` | empty | Own accounts: listed, never counted as revenue |
+| `TEAM_ACCOUNTS` | empty | Own accounts: listed, never counted as revenue. Not Coach's account, not 0.0.1–0.0.1000 |
 | `NONCE_TTL_S` / `MAX_PAYMENT_AGE_S` / `PROOFS_PER_MIN` / `TRUST_PROXY` | `600` / `1800` / `30` / off | As in v1 |
 | `GEMINI_API_KEY` | off | Fallback answers; template if unset |
 

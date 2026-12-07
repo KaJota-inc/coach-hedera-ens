@@ -107,9 +107,35 @@ describe("spend policy: caps", () => {
       const restarted = policy({ stateFile }); // a restart must not forget it cannot save
       assert.equal(ask(restarted).reason, "state_not_persisted");
     } finally { chmodSync(dir, 0o755); }
-    // Production path: while frugal nothing else writes, so mode() itself retries the save and recovers.
+    // Production path: while frugal nothing else writes, so mode() itself retries the save and recovers,
+    // at most every 5 s.
+    assert.equal(p.mode(5 * HBAR).reason, "spend state cannot be saved", "throttled: no retry within 5 s");
+    p.tick(5_000);
     assert.equal(p.mode(5 * HBAR).mode, "active");
     assert.equal(ask(p).ok, true);
+  });
+  it("retries the save in authorise() too, and logs an outage once, not per request", () => {
+    const stateFile = tmpFile("spend.json");
+    const dir = dirname(stateFile);
+    const errors = [];
+    const p = policy({ stateFile, log: { ...quietLog, error: (m) => errors.push(m) } });
+    chmodSync(dir, 0o555);
+    try {
+      ask(p).settle({ status: "paid" });
+      for (let i = 0; i < 50; i++) { p.tick(5_000); p.mode(5 * HBAR); }
+      assert.equal(errors.length, 1);
+    } finally { chmodSync(dir, 0o755); }
+    p.tick(5_000);
+    assert.equal(ask(p).ok, true, "authorise() alone recovers");
+  });
+  it("keeps a copy of an untrusted state file before replacing it", () => {
+    const { writeFileSync, readdirSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(stateFile, "{trunc");
+    policy({ stateFile });
+    const kept = readdirSync(dirname(stateFile)).filter((f) => f.startsWith("spend.json.corrupt-"));
+    assert.equal(kept.length, 1);
+    assert.equal(require("node:fs").readFileSync(`${dirname(stateFile)}/${kept[0]}`, "utf8"), "{trunc");
   });
   it("keeps the reserve floor, counting in-flight and just-settled spend the mirror balance does not show yet", () => {
     const p = policy();
