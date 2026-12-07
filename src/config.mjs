@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto";
 export const NETWORK = "hedera-testnet";
 export const MEMO_PREFIX = "coach-x402:";
 const ACCOUNT_ID = /^\d{1,20}\.\d{1,20}\.\d{1,20}$/;
+// The mirror prints ids without leading zeros and amounts are matched by string, so "0.0.05005" must become "0.0.5005".
+const canonicalAccount = (id) => (ACCOUNT_ID.test(id) ? id.split(".").map((p) => BigInt(p).toString()).join(".") : id);
 
 export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   const errors = [];
@@ -22,10 +24,10 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   const accountList = (name, raw) => {
     const ids = (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
     for (const id of ids) if (!ACCOUNT_ID.test(id)) errors.push(`${name} has an invalid account id "${id}"`);
-    return ids;
+    return ids.map(canonicalAccount);
   };
 
-  const payee = (env.HEDERA_PAYEE_ACCOUNT ?? "").trim();
+  const payee = canonicalAccount((env.HEDERA_PAYEE_ACCOUNT ?? "").trim());
   if (!ACCOUNT_ID.test(payee) || payee === "0.0.0") {
     errors.push("HEDERA_PAYEE_ACCOUNT must be the Hedera account id Coach is paid into, e.g. 0.0.1234 (create one with: npm run setup-payee)");
   } else if (Number(payee.split(".")[2]) <= 1000) {

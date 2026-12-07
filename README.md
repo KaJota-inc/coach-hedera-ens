@@ -48,7 +48,7 @@ A rejected proof returns `402` with `error`, a machine-readable `code`, `retryab
 
 ## Payment integrity
 
-Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 49 such mutants were caught by `npm test`. An independent review of the payment path found no way for one payment to buy two calls, or for anyone but the payer to redeem one. It did find two ways a payer could lose a call they had paid for: quote expiry measured at verification time instead of consensus time, and a busy mirror reported as a bad signature. Both are fixed and tested.
+Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 51 such mutants were caught by `npm test`. An independent review of the payment path found no way for one payment to buy two calls, or for anyone but the payer to redeem one. It did find two ways a payer could lose a call they had paid for: quote expiry measured at verification time instead of consensus time, and a busy mirror reported as a bad signature. Both are fixed and tested.
 
 | Attack | Defence |
 |---|---|
