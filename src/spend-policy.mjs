@@ -24,9 +24,10 @@ export function createSpendPolicy({
   overheadTinybar = 0, paused = false, stateFile, now = Date.now, log = console,
 }) {
   const allowed = new Set(allowedPayTo);
-  let state = load();
-  let inFlight = 0;
   let unsaved = false; // the last write of the state failed: a restart would forget today's spend, so stop buying
+  let state = load();
+  persist(); // a write probe at boot: if the disk cannot be written, Coach starts with buying off
+  let inFlight = 0;
   const settledRecently = []; // [{ at, amount }]
 
   function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null }; }
@@ -86,8 +87,9 @@ export function createSpendPolicy({
     roll();
     if (paused) return { mode: "shutdown", reason: "paused by the operator" };
     if (!Number.isFinite(balanceTinybar)) return { mode: "frugal", reason: "balance unknown" };
-    if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
     if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };
+    if (unsaved) persist(); // retry: once the disk is writable again, buying resumes by itself
+    if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
     if (balanceTinybar - inFlight - recentlySettled() < reserveFloorTinybar + maxPerCallTinybar) return { mode: "frugal", reason: "balance near the reserve floor" };
     if (state.spentTinybar + inFlight + maxPerCallTinybar > dailyCapTinybar) return { mode: "frugal", reason: "daily spend cap reached" };
     return { mode: "active" };
@@ -98,6 +100,7 @@ export function createSpendPolicy({
     roll();
     const no = (reason) => ({ ok: false, reason });
     if (paused) return no("paused");
+    if (unsaved) persist();
     if (unsaved) return no("state_not_persisted");
     if (!allowed.has(payTo)) return no("seller_not_allowed");
     if (!(Number.isSafeInteger(amount) && amount > 0)) return no("bad_amount");

@@ -75,6 +75,23 @@ describe("books: records the re-review found hidden", () => {
     assert.equal(cost.to, "0.0.4444");
     assert.equal(b.rows.find((r) => r.kind === "excluded").amount, 10_000_000_000);
   });
+  it("a team-to-team shuffle inside a sweep cannot hide Coach's payment to an outsider", () => {
+    const T1 = "0.0.11768477", T2 = "0.0.11768478";
+    const tx = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -100_000_000_005 }, { account: "0.0.4444", amount: 100_000_000_000 },
+      { account: T1, amount: -100_000_000_000 }, { account: T2, amount: 100_000_000_000 }, { account: "0.0.98", amount: 5 }] });
+    const b = summarise([tx], { teamAccounts: [T1, T2] });
+    assert.equal(b.costs.otherTinybar, 100_000_000_005);
+    assert.equal(b.rows.filter((r) => r.kind === "excluded").length, 0);
+    // A team account paying out in the same sweep never inflates Coach's cost beyond what Coach lost.
+    const net = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_005 }, { account: "0.0.4444", amount: 1_500 }, { account: T1, amount: -500 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([net], { teamAccounts: [T1, T2] }).costs.totalTinybar, 1_005);
+  });
+  it("names the team account on a withdrawal row, and the real recipient on a cost row outside sweeps", () => {
+    const sweep = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -3_000_000_005 }, { account: "0.0.11768477", amount: 1_000_000_000 }, { account: "0.0.4444", amount: 2_000_000_000 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([sweep]).rows.find((r) => r.kind === "excluded").to, "0.0.11768477");
+    const plain = row({ payer: PAYEE, memo: "", transfers: [{ account: PAYEE, amount: -1_005 }, { account: "0.0.11768477", amount: 1_000 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([plain]).rows[0].to, "0.0.11768477");
+  });
   it("a scheduled execution that moves Coach's HBAR out is a cost; one moving HBAR in is never revenue", () => {
     const out = row({ payer: PAYEE, memo: "", transfers: [{ account: PAYEE, amount: -5_000_000_000 }, { account: "0.0.4444", amount: 5_000_000_000 }] });
     assert.equal(summarise([{ ...out, scheduled: true }]).costs.totalTinybar, 5_000_000_000);

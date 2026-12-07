@@ -48,14 +48,18 @@ function classify(tx, { account, priceTinybar, isRedeemed, team, sellers }) {
   if (net < 0) {
     let out = -net;
     const rows = [];
-    // A sweep memo excludes only what was credited to team accounts; any other outflow in it stays a cost.
-    if (memo.startsWith(SWEEP_MEMO_PREFIX)) {
-      const toTeam = Math.min(out, (tx.transfers ?? []).filter((t) => t.amount > 0 && team.has(t.account)).reduce((x, t) => x + t.amount, 0));
-      if (toTeam > 0) rows.push({ ...base, to: counterpartyOf(tx, account), kind: "excluded", reason: "withdrawal to owner", amount: toTeam });
+    // A sweep memo excludes only what the team's accounts gained, net: a credit one team account funds from
+    // another (a shuffle) is not money from Coach and must not hide Coach's payment to anyone else.
+    const sweep = memo.startsWith(SWEEP_MEMO_PREFIX);
+    if (sweep) {
+      const teamNet = (tx.transfers ?? []).filter((t) => team.has(t.account)).reduce((x, t) => x + t.amount, 0);
+      const toTeam = Math.min(out, Math.max(0, teamNet));
+      const teamTo = (tx.transfers ?? []).filter((t) => t.amount > 0 && team.has(t.account)).sort((a, b) => b.amount - a.amount)[0]?.account ?? null;
+      if (toTeam > 0) rows.push({ ...base, to: teamTo, kind: "excluded", reason: "withdrawal to owner", amount: toTeam });
       out -= toTeam;
       if (out === 0) return rows;
     }
-    const to = counterpartyOf(tx, account, team);
+    const to = counterpartyOf(tx, account, sweep ? team : undefined);
     const category = sellers.has(to) || memo.startsWith(SPEND_MEMO_PREFIX) ? "input" : LEDGER_TYPES.has(tx.name) ? "ledger" : "other";
     return [...rows, { ...base, to, kind: "cost", category, amount: out, failed: tx.result !== "SUCCESS" }];
   }

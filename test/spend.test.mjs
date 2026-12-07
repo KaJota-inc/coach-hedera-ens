@@ -103,8 +103,12 @@ describe("spend policy: caps", () => {
       ask(p).settle({ status: "paid" });
       assert.equal(ask(p).reason, "state_not_persisted");
       assert.equal(p.mode(5 * HBAR).reason, "spend state cannot be saved");
+      assert.equal(p.mode(HBAR / 4).mode, "shutdown", "below the hard floor, shutdown still wins");
+      const restarted = policy({ stateFile }); // a restart must not forget it cannot save
+      assert.equal(ask(restarted).reason, "state_not_persisted");
     } finally { chmodSync(dir, 0o755); }
-    p.observeQuote(6_100_000); // the next successful write clears it
+    // Production path: while frugal nothing else writes, so mode() itself retries the save and recovers.
+    assert.equal(p.mode(5 * HBAR).mode, "active");
     assert.equal(ask(p).ok, true);
   });
   it("keeps the reserve floor, counting in-flight and just-settled spend the mirror balance does not show yet", () => {

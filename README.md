@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (117 of 117 on 7 Dec 2026). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (123 of 123 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -117,9 +117,9 @@ The sixth, v1 quotes rejected at deploy, is listed under known limits.
 A second, fresh review of those fixes found that three of them were incomplete. All are now closed, each with a test built from the reviewer's probe:
 - **Fee-payer guard.** It compared strings, but the signer parses `0.0.05005` or `0.0.5005-abcde` as Coach. Only a canonical account other than Coach is now accepted, and a missing fee payer is rejected.
 - **Books deduplication.** Rows were deduplicated by transaction id, so a failed duplicate record could hide the real fee. Rows are now deduplicated by consensus record. Scheduled executions, which move real HBAR, are kept as costs.
-- **Sweeps.** Only the share credited to the team is excluded; the rest of the outflow, and the sweep's network fee, are costs.
+- **Sweeps.** Only what the team's accounts gain, net, is excluded, so a team-to-team shuffle in the same transaction cannot hide a payment to anyone else; the rest of the outflow, and the sweep's network fee, are costs. (A third review caught the shuffle.)
 
-That review also found two smaller issues, both fixed. First, an operator pause dropped ledger entries for calls Coach still served. Second, the ledger's team flag disagreed with the books. Separately, a failed save of the spend state now stops buying until a save succeeds, so a restart cannot forget the day's spend.
+That review also found two smaller issues, both fixed. First, an operator pause dropped ledger entries for calls Coach still served. Second, the ledger's team flag disagreed with the books. Separately, a failed save of the spend state now stops buying until a save succeeds. Coach retries the save on every status check and probes the disk at boot, so neither a restart nor a transient disk error can lose the day's spend.
 
 | Attack or failure | Defence |
 |---|---|

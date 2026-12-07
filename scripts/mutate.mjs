@@ -73,7 +73,7 @@ const M = [
   ["src/books.mjs", 'if (net < priceTinybar) return', 'if (false) return'],
   ["src/books.mjs", 'if (net === 0 || tx.result !== "SUCCESS") return [];', 'if (net === 0) return [];'],
   ["src/books.mjs", 'return [...rows, { ...base, to, kind: "cost"', 'if (tx.result !== "SUCCESS") return rows; return [...rows, { ...base, to, kind: "cost"'],
-  ["src/books.mjs", 'if (memo.startsWith(SWEEP_MEMO_PREFIX)) {', 'if (false) {'],
+  ["src/books.mjs", '    if (sweep) {', '    if (false) {'],
   ["src/books.mjs", 'if (!(before > createdAt)) next = null;', ''],
   ["src/books.mjs", 'Number(String(t.account).split(".")[2]) < 1000', 'false'],
   ["src/payments.mjs", '/^[0-9a-f]{128}$/i', '/^(?:[0-9a-f]{2}){64,72}$/i'],
@@ -102,6 +102,9 @@ const M = [
   ["src/spend-policy.mjs", '/^0\\.0\\.[1-9]\\d{0,14}$/.test(fp) && ', ''],
   ["src/spend-policy.mjs", 'typeof fp === "string" && ', ''],
   ["src/spend-policy.mjs", '    if (unsaved) return no("state_not_persisted");\n', ''],
+  ["src/spend-policy.mjs", '    if (unsaved) persist(); // retry', '    // retry'],
+  ["src/spend-policy.mjs", '  persist(); // a write probe at boot', '  // a write probe at boot'],
+  ["src/spend-policy.mjs", '    if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };\n    if (unsaved) persist();', '    if (unsaved) return { mode: "frugal", reason: "x" };\n    if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };\n    if (unsaved) persist();'],
   ["src/spend-policy.mjs", '    if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };\n', ''],
   ["src/spend-policy.mjs", 'catch (e) { unsaved = true;', 'catch (e) {'],
   ["src/spend-policy.mjs", '      unsaved = false;\n', ''],
@@ -111,8 +114,11 @@ const M = [
   ["src/books.mjs", 'if (tx.scheduled) return', 'if (false) return'],
   ["src/books.mjs", '(tx.nonce ?? 0) === 0 && !seen', '!tx.scheduled && (tx.nonce ?? 0) === 0 && !seen'],
   ["src/books.mjs", '(tx.nonce ?? 0) === 0 && !seen', '!seen'],
-  ["src/books.mjs", '.filter((t) => t.amount > 0 && team.has(t.account))', '.filter((t) => t.amount > 0)'],
-  ["src/books.mjs", 'const to = counterpartyOf(tx, account, team);', 'const to = counterpartyOf(tx, account);'],
+  ["src/books.mjs", 'const teamNet = (tx.transfers ?? []).filter((t) => team.has(t.account))', 'const teamNet = (tx.transfers ?? []).filter((t) => t.amount > 0 && team.has(t.account))'],
+  ["src/books.mjs", 'Math.min(out, Math.max(0, teamNet))', 'Math.min(out, teamNet)'],
+  ["src/books.mjs", '.filter((t) => t.amount > 0 && team.has(t.account)).sort(', '.filter((t) => t.amount > 0).sort('],
+  ["src/books.mjs", 'counterpartyOf(tx, account, sweep ? team : undefined)', 'counterpartyOf(tx, account)'],
+  ["src/books.mjs", 'counterpartyOf(tx, account, sweep ? team : undefined)', 'counterpartyOf(tx, account, team)'],
   ["src/books.mjs", '      out -= toTeam;\n', '      out = 0;\n'],
   ["src/feed.mjs", 'team: team.has(payer) || (tx.transfers ?? []).some((t) => t.amount < 0 && team.has(t.account))', 'team: team.has(payer)'],
   ["src/feed.mjs", ' || seen.has(tx.transaction_id)) continue;', ') continue;'],
@@ -126,10 +132,11 @@ for (const [f, a, b] of M) {
   const orig = readFileSync(f, "utf8");
   if (!orig.includes(a)) { console.log(`MISSING  ${f}: ${a}`); survived++; continue; }
   writeFileSync(f, orig.replace(a, b));
-  let killed = false;
-  try { execSync('node --test "test/*.test.mjs"', { stdio: "pipe", timeout: 60000 }); } catch { killed = true; }
+  // A hang is not a kill: a mutant that stalls the suite is reported (and counted) as a survivor.
+  let killed = false, hung = false;
+  try { execSync('node --test "test/*.test.mjs"', { stdio: "pipe", timeout: 60000 }); } catch (e) { if (e.signal || e.code === "ETIMEDOUT") hung = true; else killed = true; }
   writeFileSync(f, orig);
   if (!killed) survived++;
-  console.log(`${killed ? "killed  " : "SURVIVED"} ${f}: ${a.slice(0, 70).replace(/\n/g, "\\n")}`);
+  console.log(`${killed ? "killed  " : hung ? "HUNG    " : "SURVIVED"} ${f}: ${a.slice(0, 70).replace(/\n/g, "\\n")}`);
 }
 console.log(`${M.length - survived}/${M.length} mutants killed`);
