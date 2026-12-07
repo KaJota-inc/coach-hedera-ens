@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coach's books — Coach x402 on Hedera</title>
+<style>
+  :root { --bg:#0b0d10; --panel:#13171c; --line:#232a32; --text:#e8edf2; --mute:#8a96a3; --money:#3ddc97; --cost:#ff7a7a; --warn:#f5b14c; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 24px 64px; }
+  .eyebrow { color: var(--mute); font: 13px var(--mono); }
+  h1 { font-size: clamp(28px, 4.5vw, 40px); margin: 8px 0 10px; letter-spacing: -.02em; }
+  .lede { color: var(--mute); max-width: 680px; margin: 0 0 28px; }
+  .grid { display:grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: var(--line); border:1px solid var(--line); border-radius: 12px; overflow:hidden; }
+  .grid div { background: var(--panel); padding: 16px 18px; }
+  .grid b { display:block; font: 600 24px var(--mono); font-variant-numeric: tabular-nums; }
+  .grid span { color: var(--mute); font-size: 12px; }
+  .pos { color: var(--money); } .neg { color: var(--cost); } .mute { color: var(--mute); }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--mute); margin: 36px 0 12px; font-weight: 600; }
+  table { width:100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align:left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--mute); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  td.num { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  a { color: #8cc8ff; text-decoration: none; } a:hover { text-decoration: underline; }
+  .tag { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--mute); }
+  .rules { color: var(--mute); font-size: 14px; background: var(--panel); border:1px solid var(--line); border-radius: 12px; padding: 4px 18px; }
+  .rules li { margin: 8px 0; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow"><a href="./">← Coach</a> · <span id="acct">loading…</span></div>
+  <h1>Coach's books</h1>
+  <p class="lede">Revenue, costs, net and runway for Coach's own Hedera account, rebuilt from the public mirror node on every load.
+    Every row links to its transaction on HashScan, so nothing here has to be taken on trust.</p>
+
+  <div class="grid">
+    <div><b id="rev" class="pos">–</b><span>outside revenue (ℏ)</span></div>
+    <div><b id="cost" class="neg">–</b><span>costs (ℏ)</span></div>
+    <div><b id="net">–</b><span>net (ℏ)</span></div>
+    <div><b id="bal" class="mute">–</b><span>balance (ℏ)</span></div>
+    <div><b id="runway" class="mute">–</b><span>runway (days)</span></div>
+  </div>
+  <p class="eyebrow" id="window"></p>
+
+  <h2>Ledger</h2>
+  <table>
+    <thead><tr><th>When (UTC)</th><th>Kind</th><th>Counterparty</th><th>Memo</th><th style="text-align:right">ℏ</th><th>Proof</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="mute">Loading from the mirror node…</td></tr></tbody>
+  </table>
+
+  <h2>How it is counted</h2>
+  <ul class="rules">
+    <li><b>Revenue</b> is a successful payment into Coach, with a Coach quote memo, at full price, that Coach redeemed for an answer.
+      Payments from the team's own accounts are listed but never counted: paying yourself is not revenue.</li>
+    <li><b>Costs</b> are every transaction that moved HBAR out of Coach's account: inputs it bought, ledger messages, and the network fee on each, failed ones included.</li>
+    <li><b>Excluded</b>: funding from the team, withdrawals to the owner, payments that were never redeemed, and anything below the price.</li>
+    <li><b>Runway</b> is the balance divided by the average daily cost over the window shown above.</li>
+    <li>Testnet HBAR has no market value; these books prove the mechanism, not a profit.</li>
+  </ul>
+</main>
+<script>
+  const HBAR = 1e8;
+  const $ = (id) => document.getElementById(id);
+  const fmt = (t) => (t / HBAR).toLocaleString(undefined, { maximumFractionDigits: 8 });
+  const cell = (text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; return td; };
+  const label = (r) => r.kind === "revenue" ? (r.outside ? "revenue" : "revenue · team (not counted)")
+    : r.kind === "cost" ? `cost · ${r.category}${r.failed ? " (failed)" : ""}` : `excluded · ${r.reason}`;
+  (async () => {
+    try {
+      const res = await fetch("api/books");
+      const b = await res.json();
+      if (!res.ok) throw new Error(b.error || res.status);
+      $("acct").textContent = `${b.account} · ${b.network}`;
+      $("rev").textContent = fmt(b.revenue.outsideTinybar);
+      $("cost").textContent = fmt(b.costs.totalTinybar);
+      $("net").textContent = fmt(b.netTinybar);
+      $("net").className = b.netTinybar >= 0 ? "pos" : "neg";
+      $("bal").textContent = b.balanceTinybar == null ? "?" : fmt(b.balanceTinybar);
+      $("runway").textContent = b.runwayDays == null ? "∞" : b.runwayDays;
+      $("window").textContent = `${b.revenue.outsideCalls} outside paid calls from ${b.revenue.outsidePayers} payers · ` +
+        `${b.revenue.teamCalls} team test calls not counted · window: last ${b.window.days} days` +
+        (b.window.complete ? " (complete history)" : " (most recent 1,000 transactions)");
+      const tbody = $("rows");
+      tbody.replaceChildren();
+      for (const r of b.rows) {
+        const tr = document.createElement("tr");
+        const when = new Date(Number(r.consensusTimestamp.split(".")[0]) * 1000).toISOString().replace("T", " ").slice(0, 19);
+        const sign = r.kind === "cost" ? "−" : r.kind === "revenue" ? "+" : "";
+        const a = document.createElement("a"); a.href = r.hashscan; a.textContent = "HashScan ↗"; a.rel = "noopener"; a.target = "_blank";
+        const proof = document.createElement("td"); proof.append(a);
+        tr.append(cell(when, "mono"), cell(label(r)), cell(r.to ?? r.payer, "mono"), cell(r.memo.slice(0, 60), "mono"),
+          cell(sign + fmt(r.amount), "num " + (r.kind === "cost" ? "neg" : r.kind === "revenue" && r.outside ? "pos" : "mute")), proof);
+        tbody.append(tr);
+      }
+      if (!b.rows.length) { const tr = document.createElement("tr"); const td = cell("No transactions yet.", "mute"); td.colSpan = 6; tr.append(td); tbody.replaceChildren(tr); }
+    } catch (e) {
+      $("rows").replaceChildren(); const tr = document.createElement("tr"); const td = cell(`Could not load the books: ${e.message}`, "neg"); td.colSpan = 6; tr.append(td); $("rows").append(tr);
+    }
+  })();
+</script>
+</body>
+</html>

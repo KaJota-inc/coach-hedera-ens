@@ -1,0 +1,113 @@
+// Coach's books: a profit-and-loss statement derived only from the public mirror-node history of Coach's own
+// account, so anyone can audit every row on HashScan. Nothing here is self-reported.
+//
+// Counting rules (stated on the page too):
+//   revenue   a SUCCESS transfer into Coach, memo "coach-x402:…", at least the price, that this server REDEEMED
+//             (served a call for). Split by payer: outside accounts count; the team's own accounts are shown but
+//             never counted, since paying yourself is not revenue.
+//   costs     every transaction that took HBAR out of Coach's account: inputs it bought (paid to a configured
+//             INPUT_SELLERS account, or with a "coach-spend:" memo), ledger messages on HCS, and the network fees
+//             on all of them, failed transactions included. A purchase through an x402 facilitator has the
+//             facilitator as fee payer and no Coach memo, hence the counterparty rule.
+//   excluded  capital in (funding without a Coach memo), withdrawals to the owner ("coach-sweep:" memo), paid
+//             but unredeemed transfers, and anything below the price. Listed, never counted.
+//   net       outside revenue minus costs.     runway   balance / average daily cost over the window.
+import { coalesced } from "./coalesce.mjs";
+import { MEMO_PREFIX, NETWORK, SPEND_MEMO_PREFIX, SWEEP_MEMO_PREFIX } from "./config.mjs";
+import { netTinybarTo } from "./payments.mjs";
+import { hashscanTxUrl, payerOf } from "./txid.mjs";
+
+const LEGACY_MEMO = "coach-x402"; // the pre-nonce memo of the first recorded paid call
+const LEDGER_TYPES = new Set(["CONSENSUSSUBMITMESSAGE", "CONSENSUSCREATETOPIC", "CONSENSUSUPDATETOPIC"]);
+const DAY_S = 86_400;
+const MAX_PAGES = 10; // 1,000 transactions; beyond that the window says how far back it reaches
+const CACHE_MS = 30_000;
+
+// Who received the outflow: the largest credit, ignoring node and fee-collection accounts (0.0.1–0.0.999).
+const counterpartyOf = (tx, account) => {
+  const credits = new Map();
+  for (const t of tx.transfers ?? []) {
+    if (t.account === account || t.amount <= 0 || Number(String(t.account).split(".")[2]) < 1000) continue;
+    credits.set(t.account, (credits.get(t.account) ?? 0) + t.amount);
+  }
+  return [...credits].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+};
+const memoOf = (tx) => Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
+const seconds = (ts) => Number(String(ts).split(".")[0]);
+
+function classify(tx, { account, priceTinybar, isRedeemed, team, sellers }) {
+  const net = netTinybarTo(account, tx);
+  const memo = memoOf(tx);
+  const payer = payerOf(tx.transaction_id);
+  const base = { txId: tx.transaction_id, payer, memo, consensusTimestamp: tx.consensus_timestamp, hashscan: hashscanTxUrl(tx.consensus_timestamp) };
+  if (net < 0) {
+    const to = counterpartyOf(tx, account);
+    if (memo.startsWith(SWEEP_MEMO_PREFIX)) return { ...base, to, kind: "excluded", reason: "withdrawal to owner", amount: -net };
+    const category = sellers.has(to) || memo.startsWith(SPEND_MEMO_PREFIX) ? "input" : LEDGER_TYPES.has(tx.name) ? "ledger" : "other";
+    return { ...base, to, kind: "cost", category, amount: -net, failed: tx.result !== "SUCCESS" };
+  }
+  if (net === 0 || tx.result !== "SUCCESS") return null;
+  if (!memo.startsWith(LEGACY_MEMO)) return { ...base, kind: "excluded", reason: team.has(payer) ? "funding" : "unsolicited transfer", amount: net };
+  if (net < priceTinybar) return { ...base, kind: "excluded", reason: "below the price", amount: net };
+  if (!isRedeemed(tx.transaction_id)) return { ...base, kind: "excluded", reason: "paid, not redeemed here", amount: net };
+  return { ...base, kind: "revenue", outside: !team.has(payer), amount: net };
+}
+
+export function summariseBooks(transactions, { account, priceTinybar, isRedeemed, teamAccounts, inputSellers = [], balanceTinybar, nowS, complete }) {
+  const team = new Set(teamAccounts);
+  const sellers = new Set(inputSellers);
+  const rows = (transactions ?? []).map((tx) => classify(tx, { account, priceTinybar, isRedeemed, team, sellers })).filter(Boolean);
+  const sum = (xs) => xs.reduce((s, r) => s + r.amount, 0);
+  const revenue = rows.filter((r) => r.kind === "revenue");
+  const outside = revenue.filter((r) => r.outside);
+  const costs = rows.filter((r) => r.kind === "cost");
+  const byCategory = Object.fromEntries(["input", "ledger", "other"].map((c) => [c, sum(costs.filter((r) => r.category === c))]));
+  const oldest = rows.length ? Math.min(...rows.map((r) => seconds(r.consensusTimestamp))) : nowS;
+  const windowDays = Math.max(1, (nowS - oldest) / DAY_S);
+  const costTinybar = sum(costs);
+  const dailyCost = costTinybar / windowDays;
+  const outsideRevenueTinybar = sum(outside);
+  return {
+    account, network: NETWORK, priceTinybar, memoPrefix: MEMO_PREFIX,
+    window: { since: oldest, days: Number(windowDays.toFixed(2)), complete },
+    revenue: {
+      outsideTinybar: outsideRevenueTinybar, outsideCalls: outside.length,
+      outsidePayers: new Set(outside.map((r) => r.payer)).size,
+      teamTinybar: sum(revenue) - outsideRevenueTinybar, teamCalls: revenue.length - outside.length,
+    },
+    costs: { totalTinybar: costTinybar, ...Object.fromEntries(Object.entries(byCategory).map(([k, v]) => [`${k}Tinybar`, v])), count: costs.length },
+    netTinybar: outsideRevenueTinybar - costTinybar,
+    balanceTinybar,
+    runwayDays: balanceTinybar == null || dailyCost <= 0 ? null : Number((balanceTinybar / dailyCost).toFixed(1)),
+    rows,
+  };
+}
+
+export function createBooks({ config, store, fetch: fetchImpl = fetch, now = Date.now }) {
+  const account = config.payee;
+  const getJson = async (path) => {
+    const res = await fetchImpl(`${config.mirrorUrl}${path}`);
+    if (!res.ok) throw new Error(`mirror node error ${res.status}`);
+    return res.json();
+  };
+  return coalesced(async () => {
+    // The mirror node pages by time window and offers a `next` link even on short or empty pages, so the
+    // walk stops at the account's creation time (complete history) or after MAX_PAGES (stated as truncated).
+    const acct = await getJson(`/api/v1/accounts/${account}?transactions=false`);
+    const createdAt = Number(acct.created_timestamp ?? 0);
+    const transactions = [];
+    let next = `/api/v1/transactions?account.id=${account}&order=desc&limit=100`;
+    for (let pages = 0; next && pages < MAX_PAGES; pages++) {
+      const body = await getJson(next);
+      transactions.push(...(body.transactions ?? []));
+      next = body.links?.next ?? null;
+      const before = Number(/timestamp=lt:([\d.]+)/.exec(next ?? "")?.[1]);
+      if (!(before > createdAt)) next = null; // reached the account's creation (or an unparseable link)
+    }
+    return summariseBooks(transactions, {
+      account, priceTinybar: config.priceTinybar, isRedeemed: store.isRedeemed, teamAccounts: config.teamAccounts,
+      inputSellers: config.inputSellers, balanceTinybar: acct.balance?.balance ?? null,
+      nowS: Math.floor(now() / 1000), complete: !next,
+    });
+  }, { ttlMs: CACHE_MS, now });
+}

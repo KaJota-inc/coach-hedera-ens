@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto";
 
 export const NETWORK = "hedera-testnet";
 export const MEMO_PREFIX = "coach-x402:";
+export const SPEND_MEMO_PREFIX = "coach-spend:"; // Coach buying one of its own inputs
+export const SWEEP_MEMO_PREFIX = "coach-sweep:"; // a withdrawal to the owner: not a cost
 const ACCOUNT_ID = /^\d{1,20}\.\d{1,20}\.\d{1,20}$/;
 // The mirror prints ids without leading zeros and amounts are matched by string, so "0.0.05005" must become "0.0.5005".
 const canonicalAccount = (id) => (ACCOUNT_ID.test(id) ? id.split(".").map((p) => BigInt(p).toString()).join(".") : id);
@@ -56,6 +58,7 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     proofsPerMinute: int("PROOFS_PER_MIN", 30),      // per client IP; the agent needs at most ~15/min
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ""),
     teamAccounts: accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS),
+    inputSellers: accountList("INPUT_SELLERS", env.INPUT_SELLERS), // accounts Coach buys its inputs from
     gemini: {
       apiKey: env.GEMINI_API_KEY || null,
       model: env.GEMINI_MODEL || "gemini-2.5-flash",
@@ -70,5 +73,6 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   }
   config.gemini = Object.freeze(config.gemini);
   config.teamAccounts = Object.freeze(config.teamAccounts);
+  config.inputSellers = Object.freeze(config.inputSellers);
   return Object.freeze(config);
 }

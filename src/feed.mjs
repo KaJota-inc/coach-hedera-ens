@@ -2,6 +2,7 @@
 // Headline numbers count only payments this server REDEEMED, at full price, from accounts other than
 // our own test accounts: mirror data alone cannot prove a call was served, and anyone can send tiny
 // transfers with a look-alike memo.
+import { coalesced } from "./coalesce.mjs";
 import { NETWORK } from "./config.mjs";
 import { netTinybarTo } from "./payments.mjs";
 import { hashscanTxUrl, payerOf } from "./txid.mjs";
@@ -35,28 +36,13 @@ export function summariseFeed(transactions, { payee, priceTinybar, isRedeemed, t
   };
 }
 
-// At most one mirror request per CACHE_MS, however many clients ask: concurrent callers share the in-flight
-// fetch and failures are cached too. The public page must not be a lever for getting this server's IP
-// rate-limited by the mirror node, which would stall payment verification.
 export function createFeed({ config, store, fetch: fetchImpl = fetch, now = Date.now }) {
-  let cache = { at: -Infinity, result: null };
-  let inFlight = null;
-  async function load() {
+  return coalesced(async () => {
     const res = await fetchImpl(`${config.mirrorUrl}/api/v1/transactions?account.id=${config.payee}` +
       "&transactiontype=CRYPTOTRANSFER&result=success&order=desc&limit=100");
     if (!res.ok) throw new Error(`mirror node error ${res.status}`);
     return summariseFeed((await res.json()).transactions, {
       payee: config.payee, priceTinybar: config.priceTinybar, isRedeemed: store.isRedeemed, teamAccounts: config.teamAccounts,
     });
-  }
-  return async function feed() {
-    if (now() - cache.at >= CACHE_MS) {
-      inFlight ??= load()
-        .then((body) => ({ body }), (error) => ({ error }))
-        .then((result) => { cache = { at: now(), result }; inFlight = null; return result; });
-      await inFlight;
-    }
-    if (cache.result.error) throw cache.result.error;
-    return cache.result.body;
-  };
+  }, { ttlMs: CACHE_MS, now });
 }
