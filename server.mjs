@@ -27,7 +27,7 @@ function loadUsed() {
   try { return existsSync(USED_TXIDS_FILE) ? JSON.parse(readFileSync(USED_TXIDS_FILE, "utf8")) : []; }
   catch (e) { console.error(`Could not read ${USED_TXIDS_FILE} (${e.message}); starting with an empty replay list (freshness window still applies).`); return []; }
 }
-const usedTxIds = new Set(loadUsed());
+const usedTxIds = new Set(loadUsed().map((id) => normaliseTxId(id) || id)); // canonicalise older entries
 const inFlight = new Set();
 // Best effort: a failed write must not fail a call the payer has already paid for.
 // The in-memory set still guards this process; the freshness window bounds the gap after a restart.
@@ -71,15 +71,20 @@ export function paymentRequirements(resource, now = nowSec()) {
       description: "One coaching answer from the Coach agent",
       maxTimeoutSeconds: NONCE_TTL_S,
       extra: { nonce, memo: `${MEMO_PREFIX}${nonce}`, expiresAt: now + NONCE_TTL_S },
-      proof: "Send the HBAR with the given memo, then retry with headers X-PAYMENT: <hedera transaction id> and X-PAYMENT-SIGNATURE: <hex signature over that id (0.0.x-sec-nanos form) by the paying account's key>",
+      proof: "Send the HBAR with the given memo, then retry with headers X-PAYMENT: <hedera transaction id> and X-PAYMENT-SIGNATURE: <hex signature by the paying account's key over the canonical id: shard.realm.num-seconds-nanos, no leading zeros, nanos as 9 digits, e.g. 0.0.1234-1733500000-012345678>",
     }],
   };
 }
 
-// Mirror node wants 0.0.1234-1733500000-123456789; wallets often show 0.0.1234@1733500000.123456789
+// Canonical mirror form: 0.0.1234-1733500000-012345678 (no leading zeros in shard/realm/num/seconds,
+// nanos zero-padded to exactly 9 digits, as the mirror node and the SDK print it). Wallets often show
+// 0.0.1234@1733500000.012345678. Canonicalising matters: the mirror resolves leading-zero variants to the
+// same transaction, so keying the replay guard on the raw string would let one payment buy many calls.
 export function normaliseTxId(id) {
-  const m = /^(\d+\.\d+\.\d+)[@-](\d+)[.-](\d+)$/.exec(String(id || "").trim());
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+  const m = /^(\d{1,20})\.(\d{1,20})\.(\d{1,20})[@-](\d{1,20})[.-](\d{1,9})$/.exec(String(id || "").trim());
+  if (!m) return null;
+  const n = (s) => BigInt(s).toString();
+  return `${n(m[1])}.${n(m[2])}.${n(m[3])}-${n(m[4])}-${m[5].padStart(9, "0")}`;
 }
 
 async function payerSignatureValid(payerAccount, txId, signatureHex, fetchImpl) {
@@ -118,6 +123,8 @@ export async function verifyPayment(proof, fetchImpl = fetch, now = nowSec()) {
     const txs = (await res.json()).transactions || [];
     const tx = txs.find((t) => (t.nonce ?? 0) === 0 && !t.scheduled); // the parent record, not a child/scheduled one
     if (!tx) return { ok: false, reason: "no transaction in mirror node response" };
+    // Fail closed: the record must be exactly the canonical id we reserved and the payer signed.
+    if (tx.transaction_id !== txId) return { ok: false, reason: `mirror node returned transaction ${tx.transaction_id}, not ${txId}` };
     if (tx.result !== "SUCCESS") return { ok: false, reason: `transaction result ${tx.result}` };
 
     const memo = Buffer.from(tx.memo_base64 || "", "base64").toString("utf8");

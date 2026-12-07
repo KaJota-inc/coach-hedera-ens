@@ -26,18 +26,40 @@ const txBody = ({ result = "SUCCESS", amount = 100, ts = NOW + 5, memoB64 = memo
     transfers: [{ account: "0.0.5005", amount }, { account: "0.0.9", amount: -amount }] }],
 });
 // Stub mirror: routes /transactions/{id} and /accounts/{id}; optional delay to expose races.
+// Like the real mirror, it resolves leading-zero id variants and answers with the canonical transaction_id.
+const canonical = (raw) => { const [acct, s, ns] = raw.split("-"); return `${acct.split(".").map((x) => BigInt(x).toString()).join(".")}-${BigInt(s)}-${ns.padStart(9, "0")}`; };
 const mirror = (tx, { delay = 0, key = payer.publicKey, status = 200 } = {}) => async (url) => {
   if (delay) await new Promise((r) => setTimeout(r, delay));
   if (url.includes("/accounts/")) return { status: 200, ok: true, json: async () => ({ key: { _type: "ECDSA_SECP256K1", key: key.toStringRaw() } }) };
-  return { status, ok: status < 300, json: async () => tx };
+  const id = canonical(decodeURIComponent(url.split("/transactions/")[1]));
+  const body = tx && { transactions: tx.transactions.map((t) => ({ transaction_id: id, ...t })) };
+  return { status, ok: status < 300, json: async () => body };
 };
 const sign = (txId, k = payer) => Buffer.from(k.sign(Buffer.from(S.normaliseTxId(txId)))).toString("hex");
 const proof = (txId, k = payer) => ({ txId, signature: sign(txId, k) });
 const verify = (p, f, now = NOW + 10) => S.verifyPayment(p, f, now);
 
 await check("normalises both tx id formats", () => {
-  assert.equal(S.normaliseTxId("0.0.9@1733500000.123"), "0.0.9-1733500000-123");
+  assert.equal(S.normaliseTxId("0.0.9@1733500000.038913427"), "0.0.9-1733500000-038913427");
+  assert.equal(S.normaliseTxId("0.0.9-1733500000-038913427"), "0.0.9-1733500000-038913427");
   assert.equal(S.normaliseTxId("nonsense"), null);
+  assert.equal(S.normaliseTxId("0.0.9-1733500000-0389134270"), null); // >9-digit nanos, as the mirror rejects
+});
+// review B3: leading-zero variants resolve to one transaction on the mirror, so they must be one id here
+await check("leading-zero tx id variants canonicalise to one id", () => {
+  const variants = ["0.0.011768477-1796594177-506864386", "00.0.11768477-1796594177-506864386",
+    "0.0.11768477-01796594177-506864386", "0.0.11768477@1796594177.506864386"];
+  for (const v of variants) assert.equal(S.normaliseTxId(v), "0.0.11768477-1796594177-506864386");
+});
+await check("one payment presented as many leading-zero variants is served exactly once", async () => {
+  const variants = ["0.0.9-1-50", "0.0.09-1-50", "00.0.9-1-50", "0.0.9-01-50", "0.0.9@1.000000050"];
+  const results = [];
+  for (const v of variants) results.push(await verify({ txId: v, signature: sign(v) }, mirror(txBody())));
+  assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results.map((r) => r.reason)));
+});
+await check("a mirror record whose id differs from the presented one is rejected", async () => {
+  const body = txBody(); body.transactions[0].transaction_id = "0.0.9-1-000000999";
+  assert.match((await verify(proof("0.0.9-1-51"), mirror(body))).reason, /returned transaction/);
 });
 await check("402 terms carry payTo and a fresh nonce + memo", () => {
   const a = S.paymentRequirements("/api/coach", NOW).accepts[0];
