@@ -27,6 +27,7 @@
   .tag { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--mute); }
   .rules { color: var(--mute); font-size: 14px; background: var(--panel); border:1px solid var(--line); border-radius: 12px; padding: 4px 18px; }
   .rules li { margin: 8px 0; }
+  .today { margin-top: 14px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font: 14px var(--mono); color: var(--text); }
   @media (max-width: 760px) { .grid { grid-template-columns: 1fr 1fr; } }
 </style>
 </head>
@@ -45,6 +46,7 @@
     <div><b id="runway" class="mute">–</b><span>runway (days)</span></div>
   </div>
   <p class="eyebrow" id="window"></p>
+  <div class="today" id="today"></div>
 
   <h2>Ledger</h2>
   <table>
@@ -84,6 +86,14 @@
       $("window").textContent = `${b.revenue.outsideCalls} outside paid calls from ${b.revenue.outsidePayers} payers · ` +
         `${b.revenue.teamCalls} team test calls not counted · window: last ${b.window.days} days` +
         (b.window.complete ? " (complete history)" : " (most recent 1,000 transactions)");
+      // Today (UTC) at a glance: what a judge clicking one link should see first.
+      const dayStart = Math.floor(Date.now() / 86_400_000) * 86_400;
+      const today = b.rows.filter((r) => Number(r.consensusTimestamp.split(".")[0]) >= dayStart);
+      const count = (pred) => today.filter(pred).length;
+      const last = b.rows[0] ? new Date(Number(b.rows[0].consensusTimestamp.split(".")[0]) * 1000).toISOString().slice(11, 16) + " UTC" : "none";
+      $("today").textContent = `Today (UTC): ${count((r) => r.kind === "revenue" && r.outside)} outside paid calls · ` +
+        `${count((r) => r.kind === "revenue" && !r.outside)} team test calls · ${count((r) => r.kind === "cost" && r.category === "input")} inputs bought · ` +
+        `${count((r) => r.kind === "cost" && r.category === "ledger")} ledger entries · last activity ${last}`;
       const tbody = $("rows");
       tbody.replaceChildren();
       for (const r of b.rows) {
