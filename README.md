@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (173 of 173 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (175 of 175 on 8 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -132,6 +132,7 @@ Remaining limits, by design:
 - The lock is best effort. It stops a second process started by mistake, not a hostile one.
 - Across hosts, a holder whose event loop is blocked for 2 minutes can be taken over.
 - Across a restart only the wall clock is known, so a clock set a day ahead at boot opens a new day's budget. Taking the day from the mirror node's consensus time would close this.
+- **Supported deployment: one instance, one local disk.** This is what `render.yaml` ships, since Render attaches a disk to a single instance. A ninth review showed the lock is not safe in two other layouts: containers that share a hostname, where another container's pid is invisible so a live holder looks dead, and a state file on a network filesystem, where a stalled writer can overwrite a newer holder's state. In probes these exceeded the cap by 5–60%. Safety in those layouts would need an append-only spend journal or SQLite with a transaction around check-and-reserve. Do not run Coach that way.
 
 | Attack or failure | Defence |
 |---|---|

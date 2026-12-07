@@ -249,7 +249,7 @@ export function createSpendPolicy({
     if (balanceTinybar - inFlight - recentlySettled() - amount < reserveFloorTinybar) return no("reserve_floor");
     // Write ahead: the reservation is on disk before anything is signed, so a crash mid-purchase is counted
     // at the next boot (recoverPending). No saved reservation, no purchase.
-    const id = `${now()}-${++nextTicket}`;
+    const id = `${me.id}-${++nextTicket}`; // unique across instances: settle() matches recovered reservations by id
     state.pending = [...state.pending, { id, amount, payTo, at: new Date(now()).toISOString() }];
     // Re-check the lock AFTER the write: if another instance took it between our check and the rename, our
     // reservation may not survive its next write, so nothing is signed.
@@ -268,7 +268,7 @@ export function createSpendPolicy({
         roll();
         state.pending = state.pending.filter((p) => p.id !== id);
         if (status === "not_paid") { persist(); return; } // if this write fails, the reservation still counts at restart
-        if (state.purchases.some((p) => p.id === id)) { persist(); return; } // already counted when another holder recovered it
+        if (state.purchases.some((p) => p.id === id)) { settledRecently.push({ at: now(), amount }); persist(); return; } // already counted by another holder
         state.spentTinybar += amount;
         state.lastInputCostTinybar = amount;
         state.purchases = [...state.purchases, { at: new Date(now()).toISOString(), payTo, amount, txId, status }].slice(-RECENT);

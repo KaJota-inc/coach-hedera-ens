@@ -294,6 +294,26 @@ describe("spend policy: caps", () => {
     writeFileSync(`${stateFile}.lock`, JSON.stringify({ token: "old", host: "test-host", pid: nextPid + 1, seq: 9 }));
     assert.equal(ask(policy({ stateFile })).ok, true);
   });
+  it("treats a holder it may not signal (EPERM) as alive, and only ESRCH as dead", () => {
+    const { writeFileSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(`${stateFile}.lock`, JSON.stringify({ token: "root-owned", host: require("node:os").hostname(), pid: 1, seq: 1 }));
+    // Default liveness (real process.kill): pid 1 exists but belongs to root, so signalling it gives EPERM.
+    const p = createSpendPolicy({ network: NET, allowedPayTo: [SELLER], maxPerCallTinybar: 7_000_000, dailyCapTinybar: 20_000_000,
+      reserveFloorTinybar: HBAR, shutdownFloorTinybar: HBAR / 2, stateFile, now: () => T0, log: quietLog });
+    assert.equal(ask(p).reason, "locked_by_another_instance");
+    p.release();
+  });
+  it("ticket ids are unique per instance, so a recovered reservation never hides another instance's purchase", () => {
+    const stateFile = tmpFile("spend.json");
+    const a = policy({ stateFile, host: "host-a" });
+    ask(a); // a's ticket 1, left open
+    const b = policy({ stateFile });
+    ask(b); b.tick(120_000); b.mode(5 * HBAR); // b takes over and recovers a's ticket 1
+    const own = ask(b); // b's own ticket 1
+    own.settle({ status: "paid" });
+    assert.equal(b.status().spentTinybar, 12_000_000);
+  });
   it("an empty or garbage lock file is taken over at once", () => {
     const { writeFileSync } = require("node:fs");
     for (const junk of ["", "{", JSON.stringify({ at: 5 })]) {
