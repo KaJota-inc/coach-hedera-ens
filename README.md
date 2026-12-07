@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (152 of 152 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (160 of 160 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -125,6 +125,8 @@ A sixth review found three older ways for spend to escape the daily cap, now clo
 - **A crash mid-purchase.** Before, a purchase was saved only once it settled, so a crash lost it. Each purchase is now written to disk as a reservation before anything is signed (write-ahead); without a saved reservation there is no purchase. At the next boot, any reservation left open counts as spent.
 - **A clock stepping back across midnight.** This used to start a fresh day. The day now only rolls forward; a state dated after the clock is kept until the clock catches up.
 - **Two instances on one state file.** Each used to get a full budget. A lock file with a heartbeat now lets one instance buy at a time. A graceful shutdown releases the lock; after a crash it goes stale in 2 minutes, during which the new instance answers without buying.
+
+A seventh review found the lock was not enough: an instance that took it over still bought against the state it had read at boot (36M signed on a 20M cap), and an instance without the lock could still overwrite the file. Now an instance re-reads the state from disk every time it takes the lock, writes only while it holds the lock, and checks the lock before any other check on a purchase. The lock is best effort: it stops a second process started by mistake, not a hostile one, and two instances whose clocks differ by more than 2 minutes can each judge the other's lock stale.
 
 | Attack or failure | Defence |
 |---|---|

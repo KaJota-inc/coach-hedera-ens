@@ -25,6 +25,9 @@ export function createInputBuyer({ url, model, network, scheme, policy, balance,
         return ok;
       })
       .onBeforePaymentCreation(async ({ selectedRequirements: r }) => {
+        // One purchase per buy(): a library retry that asks to sign a second payment is refused, so no ticket
+        // is ever overwritten (and left unsettled).
+        if (ticket) { refusal = "second_payment_refused"; return { abort: true, reason: refusal }; }
         let bal;
         try { bal = await balance(); } catch { bal = NaN; }
         const a = policy.authorise({ payTo: r.payTo, amount: Number(r.amount), balanceTinybar: bal, revenueTinybar });

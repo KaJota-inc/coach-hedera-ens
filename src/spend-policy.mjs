@@ -31,17 +31,20 @@ export function createSpendPolicy({
   const allowed = new Set(allowedPayTo);
   let unsaved = false; // the last write of the state failed: a restart would forget today's spend, so stop buying
   let lastAttempt = -Infinity;
-  let state = load();
-  recoverPending();
-  persist(); // a write probe at boot: if the disk cannot be written, Coach starts with buying off
   let inFlight = 0;
   let nextTicket = 0;
-  // One instance per state file: each keeps its spend in memory, so two writers would each get a full budget.
-  const lockFile = stateFile ? `${stateFile}.lock` : null;
-  const lockToken = `${hostname()}:${process.pid}:${randomUUID()}`;
-  let lockHeld = false, lastBeat = -Infinity;
-  acquireLock();
+  let warnedAhead = false;
   const settledRecently = []; // [{ at, amount }]
+  // One instance per state file: each keeps its spend in memory, so two writers would each get a full budget.
+  // The lock is taken BEFORE the state counts for anything, the state is re-read from disk on every
+  // acquisition (another instance may have spent since this one booted), and only the holder writes the file.
+  // Best effort, not a distributed lock: it guards against a second process by mistake, not an adversary.
+  const lockFile = stateFile ? `${stateFile}.lock` : null;
+  const lockId = randomUUID();
+  const lockToken = `${hostname()}:${process.pid}:${lockId}`;
+  let lockHeld = false, lastBeat = -Infinity, lockProblem = null;
+  let state = load(); // a read-only view until the lock is ours
+  if (lockFile) acquireLock(); else { recoverPending(); persist(); }
 
   function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null, pending: [] }; }
   // Missing file: a fresh day. A file that exists but cannot be trusted fails CLOSED: today counts as fully
@@ -52,9 +55,11 @@ export function createSpendPolicy({
     try { raw = readFileSync(stateFile, "utf8"); } catch (e) { return e.code === "ENOENT" ? fresh() : corrupt(e.message); }
     try {
       const s = JSON.parse(raw);
-      const ok = typeof s?.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.day) && Number.isSafeInteger(s.spentTinybar) && s.spentTinybar >= 0 &&
+      const str = (x) => typeof x === "string";
+      const ok = str(s?.day) && /^\d{4}-\d{2}-\d{2}$/.test(s.day) && Number.isSafeInteger(s.spentTinybar) && s.spentTinybar >= 0 &&
         Array.isArray(s.purchases) && (s.lastInputCostTinybar === null || (Number.isSafeInteger(s.lastInputCostTinybar) && s.lastInputCostTinybar > 0)) &&
-        (s.pending === undefined || (Array.isArray(s.pending) && s.pending.every((x) => Number.isSafeInteger(x?.amount) && x.amount > 0)));
+        (s.pending === undefined || (Array.isArray(s.pending) && s.pending.every((x) =>
+          Number.isSafeInteger(x?.amount) && x.amount > 0 && str(x.id) && str(x.payTo) && str(x.at))));
       return ok ? { ...s, pending: s.pending ?? [] } : corrupt("invalid fields");
     } catch (e) { return corrupt(e.message); }
   }
@@ -69,17 +74,21 @@ export function createSpendPolicy({
     } catch { /* unreadable: nothing to keep */ }
     return { ...fresh(), spentTinybar: dailyCapTinybar };
   }
+  // Only the lock holder writes. Returns whether the state is on disk.
   function persist() {
-    if (!stateFile) return;
+    if (!stateFile) return true;
+    if (!owns()) return false;
     try {
       mkdirSync(dirname(stateFile), { recursive: true });
       writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
       renameSync(`${stateFile}.tmp`, stateFile);
       if (unsaved) log.warn?.("spend state saved again: buying may resume");
       unsaved = false;
+      return true;
     } catch (e) {
       if (!unsaved) log.error(`spend state not persisted, buying stops until it is: ${e.message}`); // once per outage
       unsaved = true;
+      return false;
     }
   }
   // While unsaved, retry the save (throttled: the 402 quote path calls mode() on every request).
@@ -94,6 +103,10 @@ export function createSpendPolicy({
   function roll() {
     const d = dayOf(now());
     if (d > state.day) { state = { ...fresh(), lastInputCostTinybar: state.lastInputCostTinybar, pending: state.pending }; persist(); }
+    else if (d < state.day && !warnedAhead) {
+      warnedAhead = true;
+      log.error(`spend state is dated ${state.day}, after the clock (${d}): no buying until then. If the clock was wrong, stop Coach and remove ${stateFile}.`);
+    }
   }
   // Reservations left by an instance that died mid-purchase: the transfer may have been signed, so they count
   // as spent today ("unknown"), never as nothing.
@@ -102,43 +115,62 @@ export function createSpendPolicy({
     roll();
     const left = state.pending;
     state.spentTinybar += left.reduce((x, p) => x + p.amount, 0);
-    state.purchases = [...state.purchases, ...left.map((p) => ({ at: p.at ?? null, payTo: p.payTo ?? null, amount: p.amount, txId: null, status: "unknown", note: "in flight at restart" }))].slice(-RECENT);
+    state.purchases = [...state.purchases, ...left.map((p) => ({ at: p.at, payTo: p.payTo, amount: p.amount, txId: null, status: "unknown", note: "in flight at restart" }))].slice(-RECENT);
     state.pending = [];
     log.error(`spend state: ${left.length} purchase(s) were in flight at restart; counted as spent`);
   }
 
-  // The lock file holds { token, at }. Another instance's lock refreshed within LOCK_STALE_MS (or dated after
-  // the clock) is live: this instance does not buy. A stale one is taken over; a graceful exit releases it.
+  // The lock file holds { token, at }. Another instance's lock refreshed within LOCK_STALE_MS of this clock (either
+  // way: a lock dated far in the future belongs to a dead instance with a wrong clock) is live. A stale one is
+  // taken over and read back; a graceful exit releases it.
   function readLock() { try { return JSON.parse(readFileSync(lockFile, "utf8")); } catch { return null; } }
+  // Function declarations, not const arrows: the constructor calls acquireLock() above, before this point.
+  function owns() { return !lockFile || readLock()?.token === lockToken; }
+  function live(held) { return typeof held?.at === "number" && Math.abs(now() - held.at) < LOCK_STALE_MS; }
   function writeLock() {
-    writeFileSync(`${lockFile}.${process.pid}.tmp`, JSON.stringify({ token: lockToken, at: now() }));
-    renameSync(`${lockFile}.${process.pid}.tmp`, lockFile);
+    writeFileSync(`${lockFile}.${lockId}.tmp`, JSON.stringify({ token: lockToken, at: now() }));
+    renameSync(`${lockFile}.${lockId}.tmp`, lockFile);
     lastBeat = now();
   }
+  // Taking the lock from no one (or a stale holder) means another instance may have spent: adopt the state on disk.
+  function adopt() { state = load(); recoverPending(); persist(); }
   function acquireLock() {
-    if (!lockFile) return (lockHeld = true);
+    const was = lockHeld;
+    lockHeld = false;
     try {
       mkdirSync(dirname(lockFile), { recursive: true });
-      try { writeFileSync(lockFile, JSON.stringify({ token: lockToken, at: now() }), { flag: "wx" }); lastBeat = now(); return (lockHeld = true); }
+      let created = false;
+      try { writeFileSync(lockFile, JSON.stringify({ token: lockToken, at: now() }), { flag: "wx" }); created = true; lastBeat = now(); }
       catch (e) { if (e.code !== "EEXIST") throw e; }
-      const held = readLock();
-      if (held?.token !== lockToken && typeof held?.at === "number" && now() - held.at < LOCK_STALE_MS) {
-        if (lockHeld) log.error("spend state lock taken by another instance: buying stops");
-        return (lockHeld = false);
+      if (!created) {
+        const held = readLock();
+        if (live(held)) { // never our own here: acquireLock runs only when the file does not hold our token
+          if (was) log.error("spend state lock taken by another instance: buying stops");
+          lockProblem = "another instance holds the spend state";
+          return false;
+        }
+        writeLock();
       }
-      writeLock();
-      return (lockHeld = true);
-    } catch (e) { log.error(`spend state lock unavailable: ${e.message}`); return (lockHeld = false); }
+      if (!owns()) { lockProblem = "another instance holds the spend state"; return false; } // read back: a simultaneous rival wins or loses here
+    } catch (e) {
+      if (lockProblem !== "spend state lock cannot be written") log.error(`spend state lock unavailable: ${e.message}`);
+      lockProblem = "spend state lock cannot be written";
+      return false;
+    }
+    lockHeld = true;
+    lockProblem = null;
+    adopt();
+    return true;
   }
-  // Still ours? (Read on every purchase: two instances that both took over a stale lock settle it here.)
-  function checkLock({ beat }) {
+  // Still ours, and refreshed? Read on every purchase and status check.
+  function checkLock() {
     if (!lockFile) return true;
-    if (!lockHeld || readLock()?.token !== lockToken) return acquireLock();
-    if (beat && (now() - lastBeat >= LOCK_BEAT_MS || now() < lastBeat)) { try { writeLock(); } catch { return (lockHeld = false); } }
+    if (!owns()) return acquireLock();
+    if (now() - lastBeat >= LOCK_BEAT_MS || now() < lastBeat) { try { writeLock(); } catch { lockProblem = "spend state lock cannot be written"; return false; } }
     return true;
   }
   function release() {
-    if (lockFile && readLock()?.token === lockToken) { try { unlinkSync(lockFile); } catch { /* already gone */ } }
+    if (lockFile && owns()) { try { unlinkSync(lockFile); } catch { /* already gone */ } }
     lockHeld = false;
   }
   const recentlySettled = () => {
@@ -164,13 +196,14 @@ export function createSpendPolicy({
   }
 
   function mode(balanceTinybar) {
+    const owned = checkLock(); // first: taking the lock re-reads the state another instance left
     roll();
     if (paused) return { mode: "shutdown", reason: "paused by the operator" };
     if (!Number.isFinite(balanceTinybar)) return { mode: "frugal", reason: "balance unknown" };
     if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };
     retrySave(); // once the disk is writable again, buying resumes by itself
     if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
-    if (!checkLock({ beat: true })) return { mode: "frugal", reason: "another instance holds the spend state" };
+    if (!owned) return { mode: "frugal", reason: lockProblem ?? "another instance holds the spend state" };
     if (balanceTinybar - inFlight - recentlySettled() < reserveFloorTinybar + maxPerCallTinybar) return { mode: "frugal", reason: "balance near the reserve floor" };
     if (state.spentTinybar + inFlight + maxPerCallTinybar > dailyCapTinybar) return { mode: "frugal", reason: "daily spend cap reached" };
     return { mode: "active" };
@@ -178,11 +211,10 @@ export function createSpendPolicy({
 
   // Reserve the spend, or say why not. The ticket MUST be settled exactly once.
   function authorise({ payTo, amount, balanceTinybar, revenueTinybar }) {
-    roll();
     const no = (reason) => ({ ok: false, reason });
     if (paused) return no("paused");
-    retrySave();
-    if (unsaved) return no("state_not_persisted");
+    if (!checkLock()) return no(lockProblem === "spend state lock cannot be written" ? "lock_unavailable" : "locked_by_another_instance"); // first: every check below sees the current state
+    roll();
     if (!allowed.has(payTo)) return no("seller_not_allowed");
     if (!(Number.isSafeInteger(amount) && amount > 0)) return no("bad_amount");
     if (amount > maxPerCallTinybar) return no("over_per_call_cap");
@@ -190,13 +222,11 @@ export function createSpendPolicy({
     if (state.spentTinybar + inFlight + amount > dailyCapTinybar) return no("daily_cap");
     if (!Number.isFinite(balanceTinybar)) return no("balance_unknown");
     if (balanceTinybar - inFlight - recentlySettled() - amount < reserveFloorTinybar) return no("reserve_floor");
-    if (!checkLock({ beat: true })) return no("locked_by_another_instance");
     // Write ahead: the reservation is on disk before anything is signed, so a crash mid-purchase is counted
     // at the next boot (recoverPending). No saved reservation, no purchase.
     const id = `${now()}-${++nextTicket}`;
     state.pending = [...state.pending, { id, amount, payTo, at: new Date(now()).toISOString() }];
-    persist();
-    if (unsaved) { state.pending = state.pending.filter((p) => p.id !== id); return no("state_not_persisted"); }
+    if (!persist()) { state.pending = state.pending.filter((p) => p.id !== id); return no(unsaved ? "state_not_persisted" : "locked_by_another_instance"); }
     inFlight += amount;
     let open = true;
     return {
@@ -227,7 +257,7 @@ export function createSpendPolicy({
 
   const status = () => {
     roll();
-    return { day: state.day, spentTinybar: state.spentTinybar, dailyCapTinybar, inFlightTinybar: inFlight, lockHeld,
+    return { day: state.day, spentTinybar: state.spentTinybar, dailyCapTinybar, inFlightTinybar: inFlight, lockHeld: lockHeld && owns(),
       lastInputCostTinybar: state.lastInputCostTinybar, recentPurchases: state.purchases.slice(-5) };
   };
 

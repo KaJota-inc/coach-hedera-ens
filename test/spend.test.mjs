@@ -106,8 +106,8 @@ describe("spend policy: caps", () => {
       assert.equal(ask(p).reason, "state_not_persisted");
       assert.equal(p.mode(5 * HBAR).reason, "spend state cannot be saved");
       assert.equal(p.mode(HBAR / 4).mode, "shutdown", "below the hard floor, shutdown still wins");
-      const restarted = policy({ stateFile }); // a restart must not forget it cannot save
-      assert.equal(ask(restarted).reason, "state_not_persisted");
+      const restarted = policy({ stateFile, at: T0 + 200_000 }); // p is dead; the restart cannot even take the lock
+      assert.equal(ask(restarted).ok, false);
     } finally { chmodSync(dir, 0o755); }
     // Production path: while frugal nothing else writes, so mode() itself retries the save and recovers,
     // at most every 5 s.
@@ -138,7 +138,7 @@ describe("spend policy: caps", () => {
     mkdirSync(`${stateFile}.tmp`); // the write of the replacement now fails (EISDIR)
     assert.equal(policy({ stateFile }).status().spentTinybar, 20_000_000);
     assert.equal(readFileSync(stateFile, "utf8"), "{trunc", "the untrusted file stays until it is atomically replaced");
-    const second = policy({ stateFile, at: T0 + 1_000 }); // the second boot must not see a missing file, i.e. a fresh day
+    const second = policy({ stateFile, at: T0 + 200_000 }); // the first is dead; the second must not see a missing file
     assert.equal(second.status().spentTinybar, 20_000_000);
     const copies = require("node:fs").readdirSync(dirname(stateFile)).filter((f) => f.startsWith("spend.json.corrupt-"));
     assert.equal(copies.length, 1, "a crash loop keeps one copy, not one per boot");
@@ -173,7 +173,9 @@ describe("spend policy: caps", () => {
     p.tick(-60_000); // 23:59:30 the day before
     assert.equal(ask(p).reason, "daily_cap");
     p.release();
-    assert.equal(ask(policy({ stateFile, at: midnight - 30_000 })).reason, "daily_cap", "restart while the clock is behind");
+    const behind = policy({ stateFile, at: midnight - 30_000 });
+    assert.equal(ask(behind).reason, "daily_cap", "restart while the clock is behind");
+    behind.release();
     assert.equal(ask(policy({ stateFile, at: midnight + 60_000 })).reason, "daily_cap", "restart once it catches up");
   });
   it("one instance per state file: a second one does not buy until the first releases or goes stale", () => {
@@ -190,6 +192,108 @@ describe("spend policy: caps", () => {
     assert.equal(ask(c).ok, true);
     b.tick(120_001);
     assert.equal(ask(b).reason, "locked_by_another_instance", "b notices it lost the lock before signing anything");
+  });
+  it("an instance that takes the lock later buys against the state on disk, not the one it booted with", () => {
+    for (const handOver of ["release", "crash"]) {
+      const stateFile = tmpFile("spend.json");
+      const a = policy({ stateFile });
+      const b = policy({ stateFile }); // boots while a holds the lock: its view of the day is stale
+      for (let i = 0; i < 3; i++) ask(a).settle({ status: "paid" });
+      if (handOver === "release") a.release(); else b.tick(120_001); // a crashed, or is idle past the stale window
+      assert.equal(ask(b).reason, "daily_cap", handOver);
+      assert.equal(b.status().spentTinybar, 18_000_000, handOver);
+    }
+  });
+  it("an instance without the lock never writes the state file", () => {
+    const { readFileSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    const midnight = Date.UTC(2026, 11, 8);
+    const a = policy({ stateFile, at: midnight - 20_000 });
+    ask(a); // signed at 23:59:40, reservation on disk
+    const before = readFileSync(stateFile, "utf8");
+    const b = policy({ stateFile, at: midnight + 5_000 });
+    b.status(); b.mode(5 * HBAR); // b rolls its own view past midnight
+    assert.equal(readFileSync(stateFile, "utf8"), before, "b neither boot-wrote nor rolled the file");
+    // a crashes; the next instance still counts a's reservation
+    assert.equal(policy({ stateFile, at: midnight + 200_000 }).status().spentTinybar, 6_000_000);
+  });
+  it("release() removes only its own lock", () => {
+    const stateFile = tmpFile("spend.json");
+    const a = policy({ stateFile });
+    const b = policy({ stateFile, at: T0 + 120_001 }); // a went stale; b took over
+    assert.equal(ask(b).ok, true);
+    a.release(); // a wakes up and shuts down
+    assert.equal(ask(policy({ stateFile, at: T0 + 120_002 })).reason, "locked_by_another_instance", "b's lock is still there");
+  });
+  it("a lock dated far in the future belongs to a dead instance with a wrong clock: taken over", () => {
+    const { writeFileSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(`${stateFile}.lock`, JSON.stringify({ token: "dead", at: T0 + 365 * DAY_MS }));
+    assert.equal(ask(policy({ stateFile })).ok, true);
+    writeFileSync(`${stateFile}.lock`, JSON.stringify({ token: "skewed", at: T0 + 60_000 })); // a minute ahead: live
+    assert.equal(ask(policy({ stateFile, at: T0 + 1 })).reason, "locked_by_another_instance");
+  });
+  it("says loudly when the state is dated after the clock", () => {
+    const { writeFileSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(stateFile, JSON.stringify({ day: "2027-12-07", spentTinybar: 20_000_000, purchases: [], lastInputCostTinybar: null, pending: [] }));
+    const errors = [];
+    const p = policy({ stateFile, log: { ...quietLog, error: (m) => errors.push(m) } });
+    p.mode(5 * HBAR); p.mode(5 * HBAR);
+    assert.equal(errors.filter((m) => m.includes("after the clock")).length, 1);
+    assert.equal(ask(p).reason, "daily_cap");
+  });
+  it("rejects a state file whose reservations are malformed", () => {
+    const { writeFileSync } = require("node:fs");
+    const ok = { id: "1-1", amount: 6_000_000, payTo: SELLER, at: "2026-12-07T12:00:00.000Z" };
+    const valid = { day: "2026-12-07", spentTinybar: 0, purchases: [], lastInputCostTinybar: null };
+    for (const bad of [{ ...ok, amount: -5 }, { ...ok, amount: 0 }, { ...ok, id: {} }, { ...ok, payTo: [SELLER] }, { ...ok, at: {} }]) {
+      const stateFile = tmpFile("spend.json");
+      writeFileSync(stateFile, JSON.stringify({ ...valid, pending: [bad] }));
+      assert.equal(policy({ stateFile }).status().spentTinybar, 20_000_000, JSON.stringify(bad));
+    }
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(stateFile, JSON.stringify({ ...valid, pending: [ok] }));
+    assert.equal(policy({ stateFile }).status().spentTinybar, 6_000_000, "a well-formed reservation counts");
+  });
+  it("a refused write-ahead leaves no reservation behind", () => {
+    const stateFile = tmpFile("spend.json");
+    const dir = dirname(stateFile);
+    const p = policy({ stateFile });
+    chmodSync(dir, 0o555);
+    try { assert.equal(ask(p).reason, "state_not_persisted"); } finally { chmodSync(dir, 0o755); }
+    p.tick(5_000);
+    assert.equal(p.mode(5 * HBAR).mode, "active");
+    p.release();
+    assert.equal(policy({ stateFile }).status().spentTinybar, 0);
+  });
+  it("stops buying when it cannot refresh its lock (others would soon take it over)", () => {
+    const stateFile = tmpFile("spend.json");
+    const dir = dirname(stateFile);
+    const p = policy({ stateFile });
+    chmodSync(dir, 0o555);
+    try { p.tick(30_000); assert.equal(p.mode(5 * HBAR).reason, "spend state lock cannot be written"); } finally { chmodSync(dir, 0o755); }
+  });
+  it("reports at boot that the state cannot be saved, before any purchase is tried", () => {
+    const { mkdirSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    mkdirSync(`${stateFile}.tmp`); // the lock can be written, the state cannot
+    assert.equal(policy({ stateFile }).mode(5 * HBAR).reason, "spend state cannot be saved");
+  });
+  it("counts a crashed reservation on today, even when the restart is the first call after midnight", () => {
+    const stateFile = tmpFile("spend.json");
+    const midnight = Date.UTC(2026, 11, 8);
+    ask(policy({ stateFile, at: midnight - 10_000 })); // signed at 23:59:50; the process dies before midnight
+    const next = policy({ stateFile, at: midnight + 200_000 });
+    next.mode(5 * HBAR);
+    assert.equal(next.status().spentTinybar, 6_000_000);
+  });
+  it("heartbeats after the clock steps back, so its lock never looks future-dated and stale", () => {
+    const stateFile = tmpFile("spend.json");
+    const a = policy({ stateFile });
+    a.tick(-200_000);
+    a.mode(5 * HBAR);
+    assert.equal(ask(policy({ stateFile, at: T0 - 199_000 })).reason, "locked_by_another_instance");
   });
   it("refreshes its lock while alive, so a live instance is never taken over", () => {
     const stateFile = tmpFile("spend.json");
