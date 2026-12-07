@@ -30,4 +30,4 @@ When money runs low, Coach degrades gracefully. It stops buying and answers from
 - A payee written `0.0.05005` made every payment look underpaid.
 - Spelling variants of one transaction id bought several calls.
 
-125 tests; every guard is mutation-checked.
+133 tests; every guard is mutation-checked; independently reviewed.

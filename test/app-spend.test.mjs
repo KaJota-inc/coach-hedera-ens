@@ -5,7 +5,7 @@ import { after, describe, it } from "node:test";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { createApp } from "../src/app.mjs";
 import { parsePrivateKey } from "../src/wallet.mjs";
-import { NOW, memoB64, proof, quietLog, stubMirror, testConfig, txRecord } from "./helpers.mjs";
+import { NOW, memoB64, nonceAt, proof, quietLog, stubMirror, testConfig, txRecord } from "./helpers.mjs";
 
 const SELLER = "0.0.11716689";
 const HBAR = 100_000_000;
@@ -40,7 +40,7 @@ async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, s
   const base = `http://127.0.0.1:${server.address().port}`;
   const get = (path, headers = {}) => fetch(base + path, { headers });
   return {
-    get, sellerCalls,
+    get, sellerCalls, base, setMirror: (m) => { mirror = m; },
     // Quote, then pay that quote in full from 0.0.9 and redeem it.
     async payFor(txId, amount) {
       const terms = (await (await get("/api/coach?q=price")).json()).accepts[0];
@@ -122,9 +122,19 @@ describe("HTTP: frugal and shutdown modes", () => {
     assert.equal((await r.json()).paused, true);
     assert.equal((await (await start({ env: { PAUSED: "1" } })).get("/api/coach")).status, 503);
 
+    // A payment quoted before the shutdown is still honoured, but no ledger fee is spent below the hard floor.
+    const entries = [];
+    const down = await start({ balance: 19_999_999, ledger: { record: (e) => entries.push(e), status: () => ({}) } });
+    down.setMirror(stubMirror({ records: [txRecord({ memo: memoB64(`coach-x402:${nonceAt(NOW, { price: 10_000_000 })}`), amount: 10_000_000 })] }));
+    const p = proof("0.0.9-1-330");
+    const fetched = await fetch(`${down.base}/api/coach?q=x`, { headers: { "x-payment": p.txId, "x-payment-signature": p.signature } });
+    assert.equal(fetched.status, 200);
+    assert.equal((await fetched.json()).source, "template");
+    assert.equal(entries.length, 0);
+  });
+  it("marks every /api/coach response no-store: the 402 carries a private claim token", async () => {
     const app = await start();
-    const terms = (await (await app.get("/api/coach?q=x")).json()).accepts[0];
-    assert.ok(terms, "quoted while active");
+    assert.equal((await app.get("/api/coach")).headers.get("cache-control"), "no-store");
   });
 });
 

@@ -32,6 +32,9 @@ const counterpartyOf = (tx, account) => {
   }
   return [...credits].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 };
+// "Team" if the fee payer OR any debited account is the team's: a team account funding a transfer someone else
+// submits is still the team paying itself.
+const isTeam = (tx, payer, team) => team.has(payer) || (tx.transfers ?? []).some((t) => t.amount < 0 && team.has(t.account));
 const memoOf = (tx) => Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
 const seconds = (ts) => Number(String(ts).split(".")[0]);
 
@@ -42,21 +45,26 @@ function classify(tx, { account, priceTinybar, isRedeemed, team, sellers }) {
   const base = { txId: tx.transaction_id, payer, memo, consensusTimestamp: tx.consensus_timestamp, hashscan: hashscanTxUrl(tx.consensus_timestamp) };
   if (net < 0) {
     const to = counterpartyOf(tx, account);
-    if (memo.startsWith(SWEEP_MEMO_PREFIX)) return { ...base, to, kind: "excluded", reason: "withdrawal to owner", amount: -net };
+    // A withdrawal is excluded only when it really goes to the team; a sweep memo cannot hide any other outflow.
+    if (memo.startsWith(SWEEP_MEMO_PREFIX) && team.has(to)) return { ...base, to, kind: "excluded", reason: "withdrawal to owner", amount: -net };
     const category = sellers.has(to) || memo.startsWith(SPEND_MEMO_PREFIX) ? "input" : LEDGER_TYPES.has(tx.name) ? "ledger" : "other";
     return { ...base, to, kind: "cost", category, amount: -net, failed: tx.result !== "SUCCESS" };
   }
   if (net === 0 || tx.result !== "SUCCESS") return null;
-  if (!memo.startsWith(LEGACY_MEMO)) return { ...base, kind: "excluded", reason: team.has(payer) ? "funding" : "unsolicited transfer", amount: net };
+  if (!memo.startsWith(LEGACY_MEMO)) return { ...base, kind: "excluded", reason: isTeam(tx, payer, team) ? "funding" : "unsolicited transfer", amount: net };
   if (net < priceTinybar) return { ...base, kind: "excluded", reason: "below the price", amount: net };
   if (!isRedeemed(tx.transaction_id)) return { ...base, kind: "excluded", reason: "paid, not redeemed here", amount: net };
-  return { ...base, kind: "revenue", outside: !team.has(payer), amount: net };
+  return { ...base, kind: "revenue", outside: !isTeam(tx, payer, team), amount: net };
 }
 
 export function summariseBooks(transactions, { account, priceTinybar, isRedeemed, teamAccounts, inputSellers = [], balanceTinybar, nowS, complete }) {
   const team = new Set(teamAccounts);
   const sellers = new Set(inputSellers);
-  const rows = (transactions ?? []).map((tx) => classify(tx, { account, priceTinybar, isRedeemed, team, sellers })).filter(Boolean);
+  // Parent records only (as verification judges them), each transaction once: a child or scheduled record, or a
+  // repeated row, must never count the same money twice.
+  const seen = new Set();
+  const parents = (transactions ?? []).filter((tx) => (tx.nonce ?? 0) === 0 && !tx.scheduled && !seen.has(tx.transaction_id) && seen.add(tx.transaction_id));
+  const rows = parents.map((tx) => classify(tx, { account, priceTinybar, isRedeemed, team, sellers })).filter(Boolean);
   const sum = (xs) => xs.reduce((s, r) => s + r.amount, 0);
   const revenue = rows.filter((r) => r.kind === "revenue");
   const outside = revenue.filter((r) => r.outside);

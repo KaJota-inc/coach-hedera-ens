@@ -5,7 +5,10 @@ import { describe, it } from "node:test";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import { createInputBuyer } from "../src/inputs.mjs";
 import { adaptivePrice, createSpendPolicy } from "../src/spend-policy.mjs";
+import { createRequire } from "node:module";
 import { quietLog, tmpFile } from "./helpers.mjs";
+
+const require = createRequire(import.meta.url);
 
 const NET = "hedera:testnet";
 const SELLER = "0.0.11716689";
@@ -64,6 +67,24 @@ describe("spend policy: caps", () => {
     t.settle({ status: "not_paid" });
     assert.equal(p.status().spentTinybar, 6_000_000);
     assert.equal(p.status().inFlightTinybar, 0);
+  });
+  it("fails closed on a state file that exists but cannot be trusted: today counts as fully spent", () => {
+    const { writeFileSync } = require("node:fs");
+    // Each case breaks exactly one field of an otherwise valid file, so each check is tested on its own.
+    const valid = { day: "2026-12-07", spentTinybar: 0, purchases: [], lastInputCostTinybar: null };
+    const stateFileOk = tmpFile("spend.json");
+    writeFileSync(stateFileOk, JSON.stringify(valid));
+    assert.equal(policy({ stateFile: stateFileOk }).status().spentTinybar, 0, "the valid baseline loads");
+    for (const bad of ["{trunc", JSON.stringify({ ...valid, spentTinybar: -1e9 }), JSON.stringify({ ...valid, purchases: null }),
+      JSON.stringify({ ...valid, day: undefined }), JSON.stringify({ ...valid, lastInputCostTinybar: -5 })]) {
+      const stateFile = tmpFile("spend.json");
+      writeFileSync(stateFile, bad);
+      const p = policy({ stateFile });
+      assert.equal(p.status().spentTinybar, 20_000_000, bad);
+      assert.equal(ask(p).reason, "daily_cap", bad);
+      assert.doesNotThrow(() => p.status());
+    }
+    assert.equal(policy({ stateFile: tmpFile("absent.json") }).status().spentTinybar, 0, "a missing file is a fresh day");
   });
   it("persists the day's spend, so a restart does not reset the cap", () => {
     const stateFile = tmpFile("spend.json");
@@ -158,14 +179,33 @@ describe("buyer: through the real x402 client", () => {
       assert.equal(p.status().spentTinybar + p.status().inFlightTinybar, 0, why);
     }
   });
-  it("counts a payment whose settlement is not reported as spent (fail safe), and a refused settlement as not spent", async () => {
+  it("once it has signed, counts the purchase as spent unless settlement is proven: unreported or reported failed", async () => {
     const lost = policy();
     assert.equal((await buyer(lost, stubSeller({ settle: null, status: 500 }))("q", { revenueTinybar: 10_000_000 })).ok, false);
     assert.equal(lost.status().spentTinybar, 6_160_041);
+    // review finding: a seller reporting success:false while submitting the signed transfer anyway used to be free
     const refused = policy();
-    await buyer(refused, stubSeller({ settle: { success: false, errorReason: "transaction_failed", transaction: "", network: NET }, status: 402 }))("q", { revenueTinybar: 10_000_000 });
-    assert.equal(refused.status().spentTinybar, 0);
+    for (let i = 0; i < 4; i++) {
+      await buyer(refused, stubSeller({ settle: { success: false, errorReason: "transaction_failed", transaction: "", network: NET }, status: 200 }))("q", { revenueTinybar: 10_000_000 });
+    }
+    assert.equal(refused.status().spentTinybar, 3 * 6_160_041, "the 4th purchase is refused by the daily cap");
     assert.equal(refused.status().inFlightTinybar, 0);
+  });
+  it("counts a signed purchase whose connection dropped before any answer", async () => {
+    const p = policy();
+    const seller = stubSeller();
+    const dropping = async (input, init) => {
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers); // reading headers must not consume the body
+      if (headers.has("payment-signature")) throw new Error("ECONNRESET");
+      return seller(input, init);
+    };
+    const r = await buyer(p, dropping)("q", { revenueTinybar: 10_000_000 });
+    assert.equal(r.ok, false);
+    assert.equal(p.status().spentTinybar, 6_160_041);
+  });
+  it("never accepts an offer that makes Coach the fee payer", () => {
+    const p = policy({ selfAccount: "0.0.5005" });
+    assert.deepEqual(p.select([offer({ extra: { feePayer: "0.0.5005" } }), offer()]).length, 1);
   });
   it("reports a paid-but-empty answer as a failure, with the purchase attached", async () => {
     const p = policy();

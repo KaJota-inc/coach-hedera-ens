@@ -40,6 +40,23 @@ describe("books: revenue", () => {
   });
 });
 
+describe("books: attribution and double counting (review findings)", () => {
+  it("is team revenue when a team account is debited, even if someone else paid the fee", () => {
+    const sponsored = row({ payer: "0.0.8000", transfers: [{ account: PAYEE, amount: PRICE }, { account: "0.0.11768477", amount: -PRICE }, { account: "0.0.8000", amount: -5 }] });
+    assert.deepEqual(summarise([sponsored]).revenue.outsideCalls, 0);
+  });
+  it("counts each transaction once, and only its parent record", () => {
+    const p = paid("0.0.21");
+    const b = summarise([p, { ...p }, { ...p, nonce: 1 }, { ...p, transaction_id: "0.0.21-9-9", scheduled: true }]);
+    assert.equal(b.revenue.outsideTinybar, PRICE);
+  });
+  it("counts a 'coach-sweep:' outflow as a cost unless it goes to a team account", () => {
+    const sweep = (to) => row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_005 }, { account: to, amount: 1_000 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([sweep("0.0.4444")]).costs.otherTinybar, 1_005);
+    assert.equal(summarise([sweep("0.0.11768477")]).costs.totalTinybar, 0);
+  });
+});
+
 describe("books: costs", () => {
   it("counts an x402 purchase paid through a facilitator as an input (the facilitator pays the fee)", () => {
     const buy = row({ payer: FACILITATOR, memo: "", transfers: [{ account: PAYEE, amount: -61 }, { account: SELLER, amount: 61 },

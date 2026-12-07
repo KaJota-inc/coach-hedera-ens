@@ -20,21 +20,31 @@ const RECENT = 50;
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 export function createSpendPolicy({
-  network, allowedPayTo, maxPerCallTinybar, dailyCapTinybar, reserveFloorTinybar, shutdownFloorTinybar,
+  network, allowedPayTo, selfAccount = null, maxPerCallTinybar, dailyCapTinybar, reserveFloorTinybar, shutdownFloorTinybar,
   overheadTinybar = 0, paused = false, stateFile, now = Date.now, log = console,
 }) {
   const allowed = new Set(allowedPayTo);
-  let state = load() ?? fresh();
+  let state = load();
   let inFlight = 0;
   const settledRecently = []; // [{ at, amount }]
 
   function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null }; }
+  // Missing file: a fresh day. A file that exists but cannot be trusted fails CLOSED: today counts as fully
+  // spent (frugal until the next UTC day), never as zero, which would hand out a second daily budget.
   function load() {
-    if (!stateFile) return null;
+    if (!stateFile) return fresh();
+    let raw;
+    try { raw = readFileSync(stateFile, "utf8"); } catch (e) { return e.code === "ENOENT" ? fresh() : corrupt(e.message); }
     try {
-      const s = JSON.parse(readFileSync(stateFile, "utf8"));
-      return Number.isSafeInteger(s.spentTinybar) && typeof s.day === "string" ? s : null;
-    } catch { return null; }
+      const s = JSON.parse(raw);
+      const ok = typeof s?.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.day) && Number.isSafeInteger(s.spentTinybar) && s.spentTinybar >= 0 &&
+        Array.isArray(s.purchases) && (s.lastInputCostTinybar === null || (Number.isSafeInteger(s.lastInputCostTinybar) && s.lastInputCostTinybar > 0));
+      return ok ? s : corrupt("invalid fields");
+    } catch (e) { return corrupt(e.message); }
+  }
+  function corrupt(why) {
+    log.error(`spend state ${stateFile} unreadable (${why}): treating today as fully spent`);
+    return { ...fresh(), spentTinybar: dailyCapTinybar };
   }
   function persist() {
     if (!stateFile) return;
@@ -55,10 +65,12 @@ export function createSpendPolicy({
   };
   const amountOf = (r) => (/^\d{1,15}$/.test(String(r?.amount)) ? Number(r.amount) : NaN);
 
-  // The x402 PaymentPolicy: which of a seller's offers Coach may even consider.
+  // The x402 PaymentPolicy: which of a seller's offers Coach may even consider. The facilitator must pay the
+  // network fee: an offer naming Coach itself as fee payer would charge Coach outside every cap.
   function select(requirements) {
     return (requirements ?? []).filter((r) => r.scheme === "exact" && r.network === network && r.asset === HBAR_ASSET &&
-      allowed.has(r.payTo) && amountOf(r) > 0 && amountOf(r) <= maxPerCallTinybar);
+      allowed.has(r.payTo) && (selfAccount === null || r.extra?.feePayer !== selfAccount) &&
+      amountOf(r) > 0 && amountOf(r) <= maxPerCallTinybar);
   }
 
   function mode(balanceTinybar) {
@@ -87,7 +99,9 @@ export function createSpendPolicy({
     let open = true;
     return {
       ok: true,
-      // status: "paid" (settled on-chain), "not_paid" (definitely never submitted), "unknown" (counted as paid).
+      // status: "paid" (settled), "not_paid" (Coach never signed anything), "unknown" (signed, outcome unproven: counted).
+      // Once the transfer is signed, only "paid" or "unknown" are honest: a seller or facilitator holding the signed
+      // bytes can still submit them, whatever it reports.
       settle({ status, txId = null }) {
         if (!open) return;
         open = false;

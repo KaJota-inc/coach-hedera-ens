@@ -54,7 +54,8 @@ export function createInputBuyer({ url, model, network, scheme, policy, balance,
     if (header) { try { settlement = decodePaymentResponseHeader(header); } catch { settlement = null; } }
     const txId = settlement?.transaction ?? null;
     if (ticket) {
-      ticket.settle({ status: settlement?.success === true ? "paid" : settlement?.success === false ? "not_paid" : created ? "unknown" : "not_paid", txId });
+      // A reported failure after signing is still counted: the signed transfer stays valid for ~2 minutes.
+      ticket.settle({ status: !created ? "not_paid" : settlement?.success === true ? "paid" : "unknown", txId });
     }
     if (res.status === 402) return { ok: false, reason: refusal ?? "seller still asks for payment" };
     if (!res.ok) return { ok: false, reason: `seller answered ${res.status}`, purchase: txId && { txId } };

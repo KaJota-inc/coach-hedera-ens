@@ -17,6 +17,8 @@ services:
         value: "0.0.11768477"
       - key: USED_TXIDS_FILE
         value: /var/data/used-txids.json
+      - key: SPEND_STATE_FILE
+        value: /var/data/spend.json # on the persistent disk: a deploy must not reset the daily spend cap
       - key: TRUST_PROXY        # rate-limit on the address Render's proxy saw, not a client-supplied header
         value: "1"
       - key: NONCE_SECRET

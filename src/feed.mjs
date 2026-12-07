@@ -13,15 +13,17 @@ const CACHE_MS = 10_000;
 export function summariseFeed(transactions, { payee, priceTinybar, isRedeemed, teamAccounts }) {
   const team = new Set(teamAccounts);
   const rows = [];
+  const seen = new Set();
   for (const tx of transactions ?? []) {
-    if (tx.result !== "SUCCESS") continue;
+    if (tx.result !== "SUCCESS" || (tx.nonce ?? 0) !== 0 || tx.scheduled || seen.has(tx.transaction_id)) continue; // parents, once
+    seen.add(tx.transaction_id);
     if (!Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8").startsWith(FEED_MEMO)) continue;
     const amount = netTinybarTo(payee, tx);
     if (amount < priceTinybar) continue; // below the price is never a paid call (and is the cheap way to spam)
     const payer = payerOf(tx.transaction_id);
     rows.push({
       txId: tx.transaction_id, payer, amount, consensusTimestamp: tx.consensus_timestamp,
-      served: isRedeemed(tx.transaction_id), team: team.has(payer), hashscan: hashscanTxUrl(tx.consensus_timestamp),
+      served: isRedeemed(tx.transaction_id), team: team.has(payer) || (tx.transfers ?? []).some((t) => t.amount < 0 && team.has(t.account)), hashscan: hashscanTxUrl(tx.consensus_timestamp),
     });
   }
   const served = rows.filter((r) => r.served);

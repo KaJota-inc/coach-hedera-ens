@@ -6,7 +6,7 @@ A customer (an agent, or a person with any Hedera wallet) asks a question and ge
 
 First built for **ETHGlobal Agentic Markets** (Dec 2026) · [Showcase](https://ethglobal.com/showcase/coach-x402-on-hedera-ny4f9) · [v1 demo video](https://youtu.be/zUAZzEKEctE)
 
-> **Status (7 Dec 2026).** v2 is on branch `v2`. It is tested (125 tests, mutation-checked) but **not yet deployed**. Coach's own account, its ledger topic and its ERC-8004 registration are scripted and **not yet created**. No outside customer has paid yet, and the books will say so. The judged v1 submission is `main` (`3653d35`) and is unchanged.
+> **Status (7 Dec 2026).** v2 is on branch `v2`. It is tested (133 tests, mutation-checked) and independently reviewed but **not yet deployed**. Coach's own account, its ledger topic and its ERC-8004 registration are scripted and **not yet created**. No outside customer has paid yet, and the books will say so. The judged v1 submission is `main` (`3653d35`) and is unchanged.
 
 ## Old versus new
 
@@ -101,7 +101,18 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant. Before merging, an independent review of the pay and spend paths is required; its findings and fixes are listed in the PR.
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (104 of 104 on 7 Dec 2026). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+- A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
+- A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
+
+It also found six low ones. Five are fixed:
+- The books attributed team money by fee payer only.
+- The books did not deduplicate rows.
+- A sweep memo could hide a cost.
+- The claim token was not marked `no-store`.
+- An offer could make Coach the fee payer.
+
+The sixth, v1 quotes rejected at deploy, is listed under known limits.
 
 | Attack or failure | Defence |
 |---|---|
@@ -111,9 +122,9 @@ Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs
 | Blocking the real payer with a bogus attempt | Authentication before reservation, on both paths |
 | Concurrent or spelling-variant replay | Synchronous reserve and canonical ids |
 | Coach overspending | Seller allow-list, testnet HBAR only, per-call and daily caps (persisted), a reserve floor that counts in-flight and just-settled spend, and never paying more than the call earned |
-| A purchase whose outcome is unknown (timeout after signing) | Counted as spent: the cap errs towards spending less |
+| A purchase whose outcome is unknown or reported failed after signing | Counted as spent: the signed transfer could still be submitted, so the cap errs towards spending less |
 | Leaking Coach's key | Read only from `COACH_ACCOUNT_KEY`; non-enumerable in config, so no log or JSON includes it; errors never echo it; the setup script writes it to a 0600 file and never prints it |
-| Inflated books | Only redeemed, full-price, outside payments count; every outflow is a cost, including fees on failed transactions; paging stops at the account's creation time |
+| Inflated books | Only redeemed, full-price payments count, from parent records, each transaction once; "team" means the fee payer or any debited account is the team's; every outflow is a cost, including fees on failed transactions; paging stops at the account's creation time |
 | XSS through memos (anyone can write one) | Pages render every value with `textContent` |
 
 **Known limits.**
@@ -122,6 +133,8 @@ Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs
 - **Outside versus team is by account.** A builder paying from a fresh, unlisted account would count as outside revenue. The books can't tell, and we say so.
 - **Ledger publishing is best effort.** It is retried once and then counted as dropped. A timed-out retry can publish an entry twice; readers dedupe on `revenue.tx`.
 - **The seller sees the question.** Your question is forwarded to the inference seller.
+- **Deploying v2 rejects v1 quotes.** The nonce format changed, so a payment made against a v1 quote in the 10 minutes before the deploy is refused. Deploy when quiet.
+- **Spend state must persist.** Keep `SPEND_STATE_FILE` on persistent storage (`render.yaml` uses the disk). If the file is unreadable, Coach treats the day as fully spent rather than starting again at zero.
 - **Testnet only.**
 
 ## On-chain proof (Hedera testnet, v1 account)
@@ -136,7 +149,7 @@ Requires Node 22+.
 
 ```bash
 npm install
-npm test                 # 125 tests: stubbed mirror node and seller, no network
+npm test                 # 133 tests: stubbed mirror node and seller, no network
 npm run failure-modes    # replays the three incidents against the current code
 npm run mutate           # removes each guard in turn; every mutant must be caught
 npm start                # http://localhost:4021 (earns only; spends nothing without COACH_ACCOUNT_KEY)

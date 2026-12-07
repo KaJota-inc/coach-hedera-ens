@@ -42,7 +42,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
   const allowProof = createRateLimiter({ perMinute: config.proofsPerMinute });
   const sp = config.spend;
   const policy = createSpendPolicy({
-    network: sp.x402Network, allowedPayTo: config.inputSellers, maxPerCallTinybar: sp.maxPerCallTinybar,
+    network: sp.x402Network, allowedPayTo: config.inputSellers, selfAccount: config.payee, maxPerCallTinybar: sp.maxPerCallTinybar,
     dailyCapTinybar: sp.dailyCapTinybar, reserveFloorTinybar: sp.reserveFloorTinybar, shutdownFloorTinybar: sp.shutdownFloorTinybar,
     overheadTinybar: sp.overheadTinybar, paused: sp.paused, stateFile: sp.stateFile, now: () => now() * 1000, log,
   });
@@ -70,7 +70,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
   }
 
   const send = (res, status, body, headers = {}) => {
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...headers });
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers });
     res.end(JSON.stringify(body, null, 2));
   };
 
@@ -106,7 +106,8 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
       else log.warn(`input not bought (${bought.reason}); answering from the fallback`);
     }
     answer ??= await coachAnswer(question, { ...config.gemini, fetch: fetchImpl, log });
-    ledger?.record({
+    const shuttingDown = (await standing()).mode === "shutdown"; // below the hard floor, stop paying ledger fees too
+    if (!shuttingDown) ledger?.record({
       type: "call", at: new Date(now() * 1000).toISOString(), price: v.price, source: answer.source,
       revenue: { tx: v.txId, payer: v.payer, tinybar: v.paid, team: config.teamAccounts.includes(v.payer) },
       input: answer.input ? { tx: answer.input.txId, tinybar: answer.input.tinybar, seller: answer.input.seller } : null,
