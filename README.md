@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (160 of 160 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (173 of 173 on 7 Dec 2026; a mutant that hangs the suite counts as a survivor). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -126,7 +126,12 @@ A sixth review found three older ways for spend to escape the daily cap, now clo
 - **A clock stepping back across midnight.** This used to start a fresh day. The day now only rolls forward; a state dated after the clock is kept until the clock catches up.
 - **Two instances on one state file.** Each used to get a full budget. A lock file with a heartbeat now lets one instance buy at a time. A graceful shutdown releases the lock; after a crash it goes stale in 2 minutes, during which the new instance answers without buying.
 
-A seventh review found the lock was not enough: an instance that took it over still bought against the state it had read at boot (36M signed on a 20M cap), and an instance without the lock could still overwrite the file. Now an instance re-reads the state from disk every time it takes the lock, writes only while it holds the lock, and checks the lock before any other check on a purchase. The lock is best effort: it stops a second process started by mistake, not a hostile one, and two instances whose clocks differ by more than 2 minutes can each judge the other's lock stale.
+A seventh review found the lock was not enough: an instance that took it over still bought against the state it had read at boot (36M signed on a 20M cap), and an instance without the lock could still overwrite the file. Now an instance re-reads the state from disk every time it takes the lock, writes only while it holds the lock, and checks the lock before any other check on a purchase. An eighth review showed that judging a lock stale by its timestamp failed under clock skew: with clocks 121 s apart, two real processes signed 371k against a 200k cap. The lock no longer compares another machine's time with this one. A holder on the same host is alive while its process is. A holder on another host is presumed dead only after its heartbeat counter has stood still for 2 minutes of this instance's own monotonic clock, and heartbeats run on a timer, so an idle holder still looks alive. After writing a reservation, Coach re-checks that it still holds the lock and signs nothing if not. The reviewer's two-process race probe now stays within the cap at ±121 s of skew, and the same probe still catches the old code (384k on a 200k cap). Within a running process, a forward jump of the wall clock no longer opens a new day unless monotonic time agrees.
+
+Remaining limits, by design:
+- The lock is best effort. It stops a second process started by mistake, not a hostile one.
+- Across hosts, a holder whose event loop is blocked for 2 minutes can be taken over.
+- Across a restart only the wall clock is known, so a clock set a day ahead at boot opens a new day's budget. Taking the day from the mirror node's consensus time would close this.
 
 | Attack or failure | Defence |
 |---|---|
