@@ -70,11 +70,11 @@ for (let attempt = 1; attempt <= 15; attempt++) {
     console.log("X-PAYMENT-RESPONSE:", res.headers.get("x-payment-response"));
     process.exit(0);
   }
-  if (!/not found/.test(body.error || "")) {
+  if (!/not found|in progress/.test(body.error || "")) {
     console.error(`Payment rejected: ${body.error}`);
     process.exit(1);
   }
-  log("...", `mirror node not caught up yet (attempt ${attempt}); retrying in 2s`);
+  log("...", `${body.error} (attempt ${attempt}); retrying in 2s`);
   await sleep(2000);
 }
 console.error("Gave up waiting for the mirror node.");

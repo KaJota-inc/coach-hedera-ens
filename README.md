@@ -22,12 +22,12 @@ No facilitator and no private keys on the server: the mirror node is the source 
 
 | Attack | Defence | Live testnet result |
 |---|---|---|
-| Front-running: someone sees your tx id on-chain and redeems it first | Redeemer must sign the tx id with the payer's key; the signature never goes on-chain | No signature → 402; attacker's own key → 402 "payer signature does not match" |
+| Front-running: someone sees your tx id on-chain and redeems it first | Redeemer must sign the tx id with the payer's key; the signature never goes on-chain | No signature → 402; attacker's own key → 402 "payer signature does not match". The signature is checked before the id is reserved, so an attacker cannot block the real payer. |
 | Concurrent replay of one tx id | Id reserved synchronously before the mirror lookup | 3 simultaneous redemptions → `200, 402, 402` |
 | Replay after a restart | Redeemed ids persisted to `data/used-txids.json` | Restarted server → 402 "payment already used" |
 | Old or unrelated payments to the payee | Memo must carry an unexpired, HMAC-signed quote nonce; consensus time ≤ 10 min old | Pre-hardening tx → 402 "memo does not carry a Coach nonce" |
 
-`npm test` runs 16 stubbed checks; each guard was removed in turn to confirm a test fails without it.
+`npm test` runs 21 stubbed checks (including an attacker-in-flight case and an unwritable replay file); each guard was removed in turn to confirm a test fails without it.
 
 ## Run
 

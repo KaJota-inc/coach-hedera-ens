@@ -1,6 +1,6 @@
 // Run: node test.mjs  — no network needed; the mirror node is stubbed.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrivateKey } from "@hashgraph/sdk";
@@ -86,6 +86,41 @@ await check("a failed verification releases the reservation for a retry", async 
 await check("used tx ids survive a restart", async () => {
   const S2 = await load(2);
   assert.match((await S2.verifyPayment(proof("0.0.9-1-4"), mirror(txBody()), NOW + 10)).reason, /already used/);
+});
+// review B1: an attacker who can't sign as the payer must not be able to block the payer
+await check("a wrong-signature attempt in flight does not block the real payer", async () => {
+  const slow = mirror(txBody(), { delay: 50 });
+  const [attacker, legit] = await Promise.all([verify(proof("0.0.9-1-30", otherKey), slow), verify(proof("0.0.9-1-30"), slow)]);
+  assert.match(attacker.reason, /signature/);
+  assert.equal(legit.ok, true, legit.reason);
+});
+// review B2: a failed persist must not fail (and so burn) a paid call
+await check("an unwritable replay file still serves the paid call, and still blocks replay in-process", async () => {
+  const saved = process.env.USED_TXIDS_FILE;
+  process.env.USED_TXIDS_FILE = "/dev/null/nope/used.json";
+  const S3 = await load(3);
+  process.env.USED_TXIDS_FILE = saved;
+  const first = await S3.verifyPayment(proof("0.0.9-1-31"), mirror(txBody()), NOW + 10);
+  assert.equal(first.ok, true, first.reason);
+  assert.match((await S3.verifyPayment(proof("0.0.9-1-31"), mirror(txBody()), NOW + 10)).reason, /already used/);
+});
+// review nits
+await check("a corrupt replay file does not crash boot", async () => {
+  const saved = process.env.USED_TXIDS_FILE, bad = join(dir, "corrupt.json");
+  writeFileSync(bad, "{not json");
+  process.env.USED_TXIDS_FILE = bad;
+  await load(4);
+  process.env.USED_TXIDS_FILE = saved;
+});
+await check("refuses to start with the placeholder NONCE_SECRET", async () => {
+  process.env.NONCE_SECRET = "change-me";
+  await assert.rejects(load(5), /placeholder/);
+  process.env.NONCE_SECRET = "test-secret";
+});
+await check("a staking payout to the payee does not count as payment", async () => {
+  const body = txBody({ amount: 100 });
+  body.transactions[0].staking_reward_transfers = [{ account: "0.0.5005", amount: 60 }];
+  assert.match((await verify(proof("0.0.9-1-32"), mirror(body))).reason, /paid 40/);
 });
 
 rmSync(dir, { recursive: true, force: true });

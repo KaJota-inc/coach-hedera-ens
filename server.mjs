@@ -16,19 +16,30 @@ const NONCE_TTL_S = Number(process.env.NONCE_TTL_S || 600); // a 402 quote is va
 const MAX_PAYMENT_AGE_S = Number(process.env.MAX_PAYMENT_AGE_S || 600); // payment must be this recent
 const MEMO_PREFIX = "coach-x402:";
 const USED_TXIDS_FILE = process.env.USED_TXIDS_FILE || "./data/used-txids.json";
+if (process.env.NONCE_SECRET === "change-me") throw new Error("NONCE_SECRET is the .env.example placeholder; set a long random secret (nonces would be forgeable).");
 const NONCE_SECRET = process.env.NONCE_SECRET || randomBytes(32).toString("hex");
 if (!process.env.NONCE_SECRET) console.warn("NONCE_SECRET not set: using a random one; quotes issued before a restart will be rejected.");
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 // ---- replay guard: persisted set of redeemed tx ids + in-flight reservations ----
-const usedTxIds = new Set(existsSync(USED_TXIDS_FILE) ? JSON.parse(readFileSync(USED_TXIDS_FILE, "utf8")) : []);
+function loadUsed() {
+  try { return existsSync(USED_TXIDS_FILE) ? JSON.parse(readFileSync(USED_TXIDS_FILE, "utf8")) : []; }
+  catch (e) { console.error(`Could not read ${USED_TXIDS_FILE} (${e.message}); starting with an empty replay list (freshness window still applies).`); return []; }
+}
+const usedTxIds = new Set(loadUsed());
 const inFlight = new Set();
+// Best effort: a failed write must not fail a call the payer has already paid for.
+// The in-memory set still guards this process; the freshness window bounds the gap after a restart.
 function persistUsed() {
-  mkdirSync(dirname(USED_TXIDS_FILE), { recursive: true });
-  const tmp = `${USED_TXIDS_FILE}.tmp`;
-  writeFileSync(tmp, JSON.stringify([...usedTxIds]));
-  renameSync(tmp, USED_TXIDS_FILE); // atomic replace
+  try {
+    mkdirSync(dirname(USED_TXIDS_FILE), { recursive: true });
+    const tmp = `${USED_TXIDS_FILE}.tmp`;
+    writeFileSync(tmp, JSON.stringify([...usedTxIds]));
+    renameSync(tmp, USED_TXIDS_FILE); // atomic replace
+  } catch (e) {
+    console.error(`Could not persist redeemed tx ids to ${USED_TXIDS_FILE}: ${e.message}`);
+  }
 }
 
 // ---- stateless quote nonce: "<issuedAt>.<hmac16>" ----
@@ -85,18 +96,25 @@ async function payerSignatureValid(payerAccount, txId, signatureHex, fetchImpl) 
 }
 
 // proof = { txId, signature }. `now` (seconds) is injectable for tests.
+// "Payer" is the account in the transaction id (the fee payer, which must have signed the transaction).
 export async function verifyPayment(proof, fetchImpl = fetch, now = nowSec()) {
   const txId = normaliseTxId(proof?.txId);
   if (!txId) return { ok: false, reason: "X-PAYMENT is not a Hedera transaction id" };
-  if (!/^[0-9a-f]{128,144}$/i.test(proof?.signature || "")) return { ok: false, reason: "missing or malformed X-PAYMENT-SIGNATURE (payer signature over the tx id)" };
+  if (!/^(?:[0-9a-f]{2}){64,72}$/i.test(proof?.signature || "")) return { ok: false, reason: "missing or malformed X-PAYMENT-SIGNATURE (payer signature over the tx id)" };
   if (usedTxIds.has(txId)) return { ok: false, reason: "payment already used" };
-  if (inFlight.has(txId)) return { ok: false, reason: "payment already used (redemption in progress)" };
-  inFlight.add(txId); // reserve synchronously, before any await, so concurrent replays lose
+  // Authenticate BEFORE reserving: someone who can't sign as the payer must never hold the
+  // reservation, or they could block the real payer while their attempt waits on the mirror node.
+  const sigErr = await payerSignatureValid(txId.split("-")[0], txId, proof.signature, fetchImpl);
+  if (sigErr) return { ok: false, reason: sigErr };
+  if (usedTxIds.has(txId)) return { ok: false, reason: "payment already used" };
+  if (inFlight.has(txId)) return { ok: false, retryable: true, reason: "redemption in progress, retry" };
+  inFlight.add(txId); // reserve synchronously (no await since the checks above), so concurrent redemptions lose
   try {
     const res = await fetchImpl(`${MIRROR}/api/v1/transactions/${txId}`);
-    if (res.status === 404) return { ok: false, reason: "transaction not found on mirror node (yet)" };
+    if (res.status === 404) return { ok: false, retryable: true, reason: "transaction not found on mirror node (yet)" };
     if (!res.ok) return { ok: false, reason: `mirror node error ${res.status}` };
-    const tx = ((await res.json()).transactions || [])[0];
+    const txs = (await res.json()).transactions || [];
+    const tx = txs.find((t) => (t.nonce ?? 0) === 0 && !t.scheduled); // the parent record, not a child/scheduled one
     if (!tx) return { ok: false, reason: "no transaction in mirror node response" };
     if (tx.result !== "SUCCESS") return { ok: false, reason: `transaction result ${tx.result}` };
 
@@ -108,13 +126,10 @@ export async function verifyPayment(proof, fetchImpl = fetch, now = nowSec()) {
     const age = now - Math.floor(Number(tx.consensus_timestamp));
     if (!(age <= MAX_PAYMENT_AGE_S)) return { ok: false, reason: `payment too old (${age}s; max ${MAX_PAYMENT_AGE_S}s)` };
 
-    const paid = (tx.transfers || [])
-      .filter((t) => t.account === PAYEE && t.amount > 0)
-      .reduce((s, t) => s + t.amount, 0);
+    const credited = (tx.transfers || []).filter((t) => t.account === PAYEE && t.amount > 0).reduce((s, t) => s + t.amount, 0);
+    const stakingReward = (tx.staking_reward_transfers || []).filter((t) => t.account === PAYEE).reduce((s, t) => s + t.amount, 0);
+    const paid = credited - stakingReward; // a staking payout from 0.0.800 is not a payment
     if (paid < PRICE_TINYBARS) return { ok: false, reason: `paid ${paid} tinybar to ${PAYEE}, need ${PRICE_TINYBARS}` };
-
-    const sigErr = await payerSignatureValid(txId.split("-")[0], txId, proof.signature, fetchImpl);
-    if (sigErr) return { ok: false, reason: sigErr };
 
     usedTxIds.add(txId);
     persistUsed();
