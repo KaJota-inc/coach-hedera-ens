@@ -66,7 +66,7 @@ for (let attempt = 1; attempt <= 15; attempt++) {
   const res = await fetch(url, { headers: { "X-PAYMENT": txId, "X-PAYMENT-SIGNATURE": signature } });
   const body = await res.json();
   if (res.status === 200) {
-    log("4/4", `200 OK — ${body.answer}`);
+    log("4/4", `200 OK (answered by ${body.source}) — ${body.answer}`);
     console.log("X-PAYMENT-RESPONSE:", res.headers.get("x-payment-response"));
     process.exit(0);
   }

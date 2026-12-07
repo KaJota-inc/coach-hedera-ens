@@ -139,9 +139,39 @@ export async function verifyPayment(proof, fetchImpl = fetch, now = nowSec()) {
   }
 }
 
-function coachAnswer(question) {
-  const q = (question || "").trim() || "How do I grow my small shop?";
+// ---- the paid product: a short coaching answer from Gemini, with a template fallback ----
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 8000);
+const COACH_PROMPT = "You are Coach, a concise business coach for small merchants and informal traders in emerging markets. " +
+  "Answer in at most 90 words: one clear recommendation, two concrete next steps, and one number to track this week. Plain text, no markdown headings.";
+
+function templateAnswer(q) {
   return `Coach: for "${q}" — pick one metric for this week, run one small experiment against it, and review the number on Friday.`;
+}
+
+export async function coachAnswer(question, fetchImpl = fetch) {
+  const q = (question || "").trim().slice(0, 500) || "How do I grow my small shop?";
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return { answer: templateAnswer(q), source: "template" };
+  try {
+    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: COACH_PROMPT }] },
+        contents: [{ role: "user", parts: [{ text: q }] }],
+        generationConfig: { maxOutputTokens: 300, temperature: 0.6, thinkingConfig: { thinkingBudget: 0 } },
+      }),
+      signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`gemini ${res.status}`);
+    const text = (await res.json()).candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+    if (!text) throw new Error("gemini returned no text");
+    return { answer: text, source: GEMINI_MODEL };
+  } catch (e) {
+    console.warn(`Gemini failed (${e.message}); using template answer`);
+    return { answer: templateAnswer(q), source: "template" };
+  }
 }
 
 function send(res, status, body, headers = {}) {
@@ -160,7 +190,7 @@ export const server = http.createServer(async (req, res) => {
     try {
       const v = await verifyPayment({ txId, signature: req.headers["x-payment-signature"] });
       if (!v.ok) return send(res, 402, { error: v.reason, ...paymentRequirements(url.pathname) });
-      return send(res, 200, { answer: coachAnswer(url.searchParams.get("q")) },
+      return send(res, 200, await coachAnswer(url.searchParams.get("q")),
         { "x-payment-response": JSON.stringify({ settled: true, network: NETWORK, txId: v.txId, paid: v.paid }) });
     } catch (e) {
       return send(res, 502, { error: `verification failed: ${e.message}` });

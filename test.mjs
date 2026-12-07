@@ -123,5 +123,25 @@ await check("a staking payout to the payee does not count as payment", async () 
   assert.match((await verify(proof("0.0.9-1-32"), mirror(body))).reason, /paid 40/);
 });
 
+// paid product
+await check("answer falls back to the template without a Gemini key", async () => {
+  delete process.env.GEMINI_API_KEY;
+  const a = await S.coachAnswer("price my soap?");
+  assert.equal(a.source, "template");
+  assert.match(a.answer, /price my soap/);
+});
+await check("answer uses Gemini when it responds, template when it fails", async () => {
+  process.env.GEMINI_API_KEY = "test-key";
+  const good = async (url, init) => {
+    assert.match(url, /gemini-2\.5-flash:generateContent$/);
+    assert.equal(init.headers["x-goog-api-key"], "test-key");
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "Raise prices 5%." }] } }] }) };
+  };
+  assert.deepEqual(await S.coachAnswer("q", good), { answer: "Raise prices 5%.", source: "gemini-2.5-flash" });
+  const bad = async () => ({ ok: false, status: 429 });
+  assert.equal((await S.coachAnswer("q", bad)).source, "template");
+  delete process.env.GEMINI_API_KEY;
+});
+
 rmSync(dir, { recursive: true, force: true });
 console.log(`all ${passed} checks passed`);
