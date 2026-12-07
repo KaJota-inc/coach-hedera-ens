@@ -59,6 +59,21 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ""),
     teamAccounts: accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS),
     inputSellers: accountList("INPUT_SELLERS", env.INPUT_SELLERS), // accounts Coach buys its inputs from
+    // Coach spending its own HBAR on inputs (see spend-policy.mjs). Off unless COACH_ACCOUNT_KEY is set.
+    spend: {
+      x402Network: "hedera:testnet",
+      inputUrl: env.INPUT_URL || "https://api.rhizo.reza.dev/v1/chat/completions",
+      inputModel: env.INPUT_MODEL || "nvidia/nemotron-3.5-bolt",
+      maxPerCallTinybar: int("SPEND_MAX_PER_CALL_TINYBAR", 8_000_000),     // 0.08 HBAR
+      dailyCapTinybar: int("SPEND_DAILY_CAP_TINYBAR", 100_000_000),        // 1 HBAR a day
+      reserveFloorTinybar: int("SPEND_RESERVE_FLOOR_TINYBAR", 100_000_000), // keep 1 HBAR: below it, stop buying
+      shutdownFloorTinybar: int("SHUTDOWN_FLOOR_TINYBAR", 20_000_000),      // below 0.2 HBAR, stop quoting
+      overheadTinybar: int("LEDGER_OVERHEAD_TINYBAR", 1_000_000),           // HCS ledger messages per call
+      priceMaxTinybar: int("PRICE_MAX_TINYBARS", 50_000_000),
+      marginBps: int("PRICE_MARGIN_BPS", 3_000),                            // +30% over input + overhead
+      stateFile: env.SPEND_STATE_FILE || "./data/spend.json",
+      paused: /^(1|true|yes)$/i.test(env.PAUSED ?? ""),
+    },
     gemini: {
       apiKey: env.GEMINI_API_KEY || null,
       model: env.GEMINI_MODEL || "gemini-2.5-flash",
@@ -66,12 +81,23 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     },
   };
 
+  const coachKey = (env.COACH_ACCOUNT_KEY ?? "").trim() || null;
+  const s = config.spend;
+  if (coachKey && !config.inputSellers.length) errors.push("COACH_ACCOUNT_KEY is set but INPUT_SELLERS is empty: Coach would have no seller it may pay");
+  if (!(s.shutdownFloorTinybar < s.reserveFloorTinybar)) errors.push("SHUTDOWN_FLOOR_TINYBAR must be below SPEND_RESERVE_FLOOR_TINYBAR");
+  if (!(config.priceTinybar <= s.priceMaxTinybar)) errors.push("PRICE_MAX_TINYBARS must be at least PRICE_TINYBARS");
+  if (!(s.maxPerCallTinybar <= s.dailyCapTinybar)) errors.push("SPEND_MAX_PER_CALL_TINYBAR must not exceed SPEND_DAILY_CAP_TINYBAR");
+  try { new URL(s.inputUrl); if (!s.inputUrl.startsWith("https://")) throw new Error(); } catch { errors.push("INPUT_URL must be an https URL"); }
+
   if (errors.length) throw new Error(`Invalid configuration:\n  - ${errors.join("\n  - ")}`);
   if (!config.nonceSecret) {
     config.nonceSecret = randomBytes(32).toString("hex");
     warn("NONCE_SECRET not set: using a random one, so quotes issued before a restart will be rejected.");
   }
   config.gemini = Object.freeze(config.gemini);
+  config.spend = Object.freeze(config.spend);
+  // The key is non-enumerable: JSON.stringify(config), spreads and logs never include it.
+  Object.defineProperty(config, "coachKey", { value: coachKey, enumerable: false });
   config.teamAccounts = Object.freeze(config.teamAccounts);
   config.inputSellers = Object.freeze(config.inputSellers);
   return Object.freeze(config);

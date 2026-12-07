@@ -17,7 +17,7 @@ export const tmpFile = (name = "used.json") => join(mkdtempSync(join(tmpdir(), "
 
 export function testConfig(env = {}) {
   return loadConfig({
-    HEDERA_PAYEE_ACCOUNT: PAYEE, PRICE_TINYBARS: String(PRICE), NONCE_SECRET: SECRET, USED_TXIDS_FILE: tmpFile(), ...env,
+    HEDERA_PAYEE_ACCOUNT: PAYEE, PRICE_TINYBARS: String(PRICE), NONCE_SECRET: SECRET, USED_TXIDS_FILE: tmpFile(), SPEND_STATE_FILE: tmpFile("spend.json"), ...env,
   }, { warn() {} });
 }
 

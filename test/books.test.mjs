@@ -48,6 +48,11 @@ describe("books: costs", () => {
     assert.deepEqual([b.costs.totalTinybar, b.costs.inputTinybar], [61, 61]);
     assert.equal(b.rows[0].to, SELLER);
   });
+  it("names the seller as counterparty even when a node fee credit is larger than the purchase", () => {
+    const buy = row({ payer: PAYEE, memo: "", transfers: [{ account: PAYEE, amount: -261 }, { account: SELLER, amount: 61 }, { account: "0.0.3", amount: 200 }] });
+    const b = summarise([buy]);
+    assert.deepEqual([b.rows[0].to, b.rows[0].category, b.costs.inputTinybar], [SELLER, "input", 261]);
+  });
   it("counts HCS ledger fees, other outflows, and fees on failed transactions; excludes withdrawals", () => {
     const fee = (memo, name, result = "SUCCESS", extra = []) => row({ payer: PAYEE, memo, name, result,
       transfers: [{ account: PAYEE, amount: -50 - extra.reduce((s, t) => s + t.amount, 0) }, { account: "0.0.98", amount: 50 }, ...extra] });

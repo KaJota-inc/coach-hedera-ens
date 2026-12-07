@@ -8,7 +8,10 @@
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "agent": "node --env-file=.env agent.mjs",
-    "setup-payee": "node --env-file=.env setup-payee.mjs"
+    "setup-payee": "node --env-file=.env setup-payee.mjs",
+    "mutate": "node scripts/mutate.mjs",
+    "failure-modes": "node scripts/failure-modes.mjs",
+    "setup-coach": "node --env-file=.env scripts/setup-coach.mjs"
   },
   "engines": {
     "node": ">=22"

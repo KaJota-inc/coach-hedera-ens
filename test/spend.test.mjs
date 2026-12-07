@@ -1,0 +1,175 @@
+// Coach spending its own money: every cap in spend-policy.mjs, and the buyer driven through the real x402
+// client library against a stub seller (only the Hedera signing scheme is faked).
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
+import { createInputBuyer } from "../src/inputs.mjs";
+import { adaptivePrice, createSpendPolicy } from "../src/spend-policy.mjs";
+import { quietLog, tmpFile } from "./helpers.mjs";
+
+const NET = "hedera:testnet";
+const SELLER = "0.0.11716689";
+const DAY_MS = 86_400_000;
+const T0 = Date.UTC(2026, 11, 7, 12);
+const HBAR = 100_000_000;
+
+function policy(over = {}) {
+  let t = over.at ?? T0;
+  const p = createSpendPolicy({
+    network: NET, allowedPayTo: [SELLER], maxPerCallTinybar: 7_000_000, dailyCapTinybar: 20_000_000,
+    reserveFloorTinybar: 1 * HBAR, shutdownFloorTinybar: HBAR / 2, overheadTinybar: 500_000,
+    stateFile: tmpFile("spend.json"), now: () => t, log: quietLog, ...over,
+  });
+  p.tick = (ms) => { t += ms; };
+  return p;
+}
+const ask = (p, over = {}) => p.authorise({ payTo: SELLER, amount: 6_000_000, balanceTinybar: 5 * HBAR, revenueTinybar: 10_000_000, ...over });
+const offer = (over = {}) => ({ scheme: "exact", network: NET, asset: "0.0.0", payTo: SELLER, amount: "6160041", maxTimeoutSeconds: 300, extra: { feePayer: "0.0.7162784" }, ...over });
+
+describe("spend policy: what Coach may buy", () => {
+  it("considers only exact HBAR offers on testnet, to allow-listed sellers, under the per-call cap", () => {
+    const p = policy();
+    const offers = [offer(), offer({ network: "hedera:mainnet" }), offer({ asset: "0.0.429274" }), offer({ payTo: "0.0.666" }),
+      offer({ amount: "7000001" }), offer({ amount: "0" }), offer({ amount: "1e6" }), offer({ scheme: "upto" })];
+    assert.deepEqual(p.select(offers), [offers[0]]);
+  });
+  it("refuses unknown sellers, bad amounts, over-cap amounts and purchases that would cost more than the call earned", () => {
+    const p = policy();
+    assert.equal(ask(p, { payTo: "0.0.666" }).reason, "seller_not_allowed");
+    for (const amount of [0, -1, 1.5, NaN]) assert.equal(ask(p, { amount }).reason, "bad_amount");
+    assert.equal(ask(p, { amount: 7_000_001 }).reason, "over_per_call_cap");
+    assert.equal(ask(p, { revenueTinybar: 6_499_999 }).reason, "unprofitable", "input + ledger overhead must fit in the revenue");
+    assert.equal(ask(p, { revenueTinybar: undefined }).reason, "unprofitable");
+    assert.equal(ask(p, { revenueTinybar: 6_500_000 }).ok, true);
+  });
+});
+
+describe("spend policy: caps", () => {
+  it("enforces the daily cap across concurrent purchases, and resets it the next UTC day", () => {
+    const p = policy();
+    const a = ask(p), b = ask(p), c = ask(p);            // 3 × 6M in flight = 18M ≤ 20M
+    assert.ok(a.ok && b.ok && c.ok);
+    assert.equal(ask(p).reason, "daily_cap", "in-flight spend counts against the cap");
+    a.settle({ status: "not_paid" });                      // never submitted: released
+    assert.equal(ask(p).ok, true);
+    p.tick(DAY_MS);
+    b.settle({ status: "paid", txId: "0.0.1-1-1" }); c.settle({ status: "unknown" });
+    assert.equal(p.status().spentTinybar, 12_000_000, "settled on the new day, counted on the new day");
+  });
+  it("counts a purchase with an unknown outcome as spent, and settles each ticket once", () => {
+    const p = policy();
+    const t = ask(p);
+    t.settle({ status: "unknown" });
+    t.settle({ status: "unknown" });
+    t.settle({ status: "not_paid" });
+    assert.equal(p.status().spentTinybar, 6_000_000);
+    assert.equal(p.status().inFlightTinybar, 0);
+  });
+  it("persists the day's spend, so a restart does not reset the cap", () => {
+    const stateFile = tmpFile("spend.json");
+    ask(policy({ stateFile })).settle({ status: "paid" });
+    assert.equal(policy({ stateFile }).status().spentTinybar, 6_000_000);
+    assert.equal(policy({ stateFile, at: T0 + DAY_MS }).status().spentTinybar, 0);
+  });
+  it("keeps the reserve floor, counting in-flight and just-settled spend the mirror balance does not show yet", () => {
+    const p = policy();
+    const bal = HBAR + 11_000_000;                             // floor + 11M
+    const first = ask(p, { balanceTinybar: bal });
+    assert.equal(first.ok, true);
+    assert.equal(ask(p, { balanceTinybar: bal }).reason, "reserve_floor", "6M in flight + 6M more > 11M above the floor");
+    first.settle({ status: "paid" });
+    assert.equal(ask(p, { balanceTinybar: bal }).reason, "reserve_floor", "settled 1 s ago; the mirror balance may still be stale");
+    p.tick(61_000);
+    assert.equal(ask(p, { balanceTinybar: bal }).ok, true, "a minute later the mirror balance is trusted as it stands");
+    assert.equal(ask(p, { balanceTinybar: NaN }).reason, "balance_unknown");
+  });
+});
+
+describe("spend policy: modes (graceful degradation and shutdown)", () => {
+  it("active → frugal near the floor or at the daily cap → shutdown below the hard floor or when paused", () => {
+    const p = policy();
+    assert.equal(p.mode(5 * HBAR).mode, "active");
+    assert.equal(p.mode(HBAR + 6_999_999).mode, "frugal");
+    assert.equal(p.mode(NaN).mode, "frugal");
+    assert.equal(p.mode(HBAR / 2 - 1).mode, "shutdown");
+    for (let i = 0; i < 3; i++) ask(p).settle({ status: "paid" });
+    assert.deepEqual(p.mode(5 * HBAR), { mode: "frugal", reason: "daily spend cap reached" });
+    assert.equal(policy({ paused: true }).mode(5 * HBAR).mode, "shutdown");
+    assert.equal(ask(policy({ paused: true })).reason, "paused");
+  });
+});
+
+describe("adaptive price", () => {
+  const base = { floorTinybar: 10_000_000, maxTinybar: 50_000_000, overheadTinybar: 500_000, marginBps: 5_000 };
+  it("is the floor until an input cost is known, then (input + overhead) × (1 + margin), clamped", () => {
+    assert.equal(adaptivePrice({ ...base, inputCostTinybar: null }), 10_000_000);
+    assert.equal(adaptivePrice({ ...base, inputCostTinybar: 6_160_041 }), 10_000_000);       // 9.99M < floor
+    assert.equal(adaptivePrice({ ...base, inputCostTinybar: 9_000_000 }), 14_250_000);       // HBAR fell: price follows
+    assert.equal(adaptivePrice({ ...base, inputCostTinybar: 90_000_000 }), 50_000_000);      // capped; the policy then refuses to buy at a loss
+  });
+});
+
+// A stub x402 seller: 402 with terms, then 200 + PAYMENT-RESPONSE once a payment header arrives.
+function stubSeller({ accepts = [offer()], settle = { success: true, transaction: "0.0.7162784@1796700000.000000001", network: NET }, status = 200, body } = {}) {
+  const seen = [];
+  const fetchImpl = async (input, init) => {
+    const req = new Request(input, init);
+    const sig = req.headers.get("payment-signature");
+    seen.push(sig ? decodePaymentSignatureHeader(sig) : null);
+    if (!sig) {
+      return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "Payment required", resource: { url: req.url, description: "chat", mimeType: "application/json" }, accepts }) } });
+    }
+    const headers = settle ? { "PAYMENT-RESPONSE": encodePaymentResponseHeader(settle) } : {};
+    return new Response(JSON.stringify(body ?? { choices: [{ message: { content: "1. Raise prices 5%." } }] }), { status, headers });
+  };
+  fetchImpl.seen = seen;
+  return fetchImpl;
+}
+const fakeScheme = { scheme: "exact", createPaymentPayload: async (x402Version, req) => ({ x402Version, payload: { transaction: `signed-transfer-to-${req.payTo}-${req.amount}` } }) };
+const buyer = (p, seller, balance = async () => 5 * HBAR) =>
+  createInputBuyer({ url: "https://seller.test/v1/chat/completions", model: "m", network: NET, scheme: fakeScheme, policy: p, balance, fetch: seller, log: quietLog });
+
+describe("buyer: through the real x402 client", () => {
+  it("pays an allowed offer once, returns the answer and records the settled transaction", async () => {
+    const p = policy();
+    const seller = stubSeller({ accepts: [offer({ network: "hedera:mainnet", amount: "1" }), offer()] });
+    const r = await buyer(p, seller)("price my soap?", { revenueTinybar: 10_000_000 });
+    assert.equal(r.ok, true, r.reason);
+    assert.equal(r.answer, "1. Raise prices 5%.");
+    assert.equal(seller.seen.length, 2);
+    assert.equal(seller.seen[1].accepted.network, NET, "the cheaper mainnet offer was never taken");
+    assert.equal(p.status().spentTinybar, 6_160_041);
+    assert.equal(p.status().recentPurchases[0].txId, "0.0.7162784@1796700000.000000001");
+    assert.equal(p.lastInputCost(), 6_160_041);
+  });
+  it("signs nothing when the policy refuses (unprofitable, floor, unknown balance, no acceptable offer)", async () => {
+    for (const [why, opts, bal, accepts] of [
+      ["unprofitable", { revenueTinybar: 6_000_000 }],
+      ["reserve_floor", { revenueTinybar: 10_000_000 }, async () => HBAR],
+      ["balance_unknown", { revenueTinybar: 10_000_000 }, async () => { throw new Error("mirror down"); }],
+      ["no acceptable offer", { revenueTinybar: 10_000_000 }, undefined, [offer({ payTo: "0.0.666" })]],
+    ]) {
+      const p = policy();
+      const seller = stubSeller(accepts ? { accepts } : {});
+      const r = await buyer(p, seller, bal)("q", opts);
+      assert.equal(r.ok, false, why);
+      if (why !== "no acceptable offer") assert.equal(r.reason, why);
+      assert.equal(seller.seen.filter(Boolean).length, 0, `${why}: no payment header was ever sent`);
+      assert.equal(p.status().spentTinybar + p.status().inFlightTinybar, 0, why);
+    }
+  });
+  it("counts a payment whose settlement is not reported as spent (fail safe), and a refused settlement as not spent", async () => {
+    const lost = policy();
+    assert.equal((await buyer(lost, stubSeller({ settle: null, status: 500 }))("q", { revenueTinybar: 10_000_000 })).ok, false);
+    assert.equal(lost.status().spentTinybar, 6_160_041);
+    const refused = policy();
+    await buyer(refused, stubSeller({ settle: { success: false, errorReason: "transaction_failed", transaction: "", network: NET }, status: 402 }))("q", { revenueTinybar: 10_000_000 });
+    assert.equal(refused.status().spentTinybar, 0);
+    assert.equal(refused.status().inFlightTinybar, 0);
+  });
+  it("reports a paid-but-empty answer as a failure, with the purchase attached", async () => {
+    const p = policy();
+    const r = await buyer(p, stubSeller({ body: { choices: [] } }))("q", { revenueTinybar: 10_000_000 });
+    assert.deepEqual([r.ok, r.purchase.settled], [false, true]);
+  });
+});

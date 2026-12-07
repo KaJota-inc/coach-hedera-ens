@@ -28,6 +28,11 @@ describe("claim path: 402 terms", () => {
     assert.match(q.claimToken, /^[0-9a-f]{32}$/);
     assert.ok(!q.memo.includes(q.claimToken));
   });
+  it("derive the token with its own domain label, so it is never the MAC of any other string Coach signs", async () => {
+    const { createHmac } = await import("node:crypto");
+    const q = verifier().quote();
+    assert.equal(q.claimToken, createHmac("sha256", SECRET).update(`claim:${PAYEE}:${q.nonce}`).digest("hex").slice(0, 32));
+  });
   it("give every quote its own nonce and token, even within the same second", () => {
     const v = verifier();
     const quotes = Array.from({ length: 50 }, () => v.quote());

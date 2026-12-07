@@ -2,6 +2,7 @@
 // Run: npm start   (reads .env if present; see .env.example)
 import { loadConfig } from "./src/config.mjs";
 import { createApp } from "./src/app.mjs";
+import { createCoachScheme } from "./src/wallet.mjs";
 
 let config;
 try {
@@ -11,10 +12,18 @@ try {
   process.exit(1);
 }
 
-const { server } = createApp(config);
+let scheme = null;
+try {
+  scheme = config.coachKey ? createCoachScheme({ account: config.payee, key: config.coachKey, network: config.spend.x402Network }) : null;
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
+const { server } = createApp(config, { scheme });
 server.listen(config.port, () => {
   console.log(`Coach x402 on Hedera listening on http://localhost:${config.port} (payTo ${config.payee}, ` +
-    `price ${config.priceTinybar} tinybar, Gemini ${config.gemini.apiKey ? config.gemini.model : "off: template answers"})`);
+    `price ${config.priceTinybar} tinybar, Gemini ${config.gemini.apiKey ? config.gemini.model : "off: template answers"}, ` +
+    `buys inputs: ${scheme ? `yes, from ${config.inputSellers.join(", ")}` : "no (COACH_ACCOUNT_KEY unset)"})`);
 });
 
 // Render sends SIGTERM on deploy; finish in-flight requests, then exit.
