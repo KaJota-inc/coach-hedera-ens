@@ -2,40 +2,51 @@
 // The server holds no Hedera keys: the mirror node is the source of truth, and the SDK is used
 // only to check the payer's signature.
 //
-// A payment proof is { txId, signature }. It buys exactly one call if, and only if:
+// A payment proof is { txId, signature } (agents) or { txId, claim } (wallets that cannot sign a message).
+// It buys exactly one call if, and only if:
 //   1. txId is a Hedera transaction id (canonicalised, see txid.mjs);
-//   2. signature is the payer's signature over that canonical id, checked against the payer
-//      account's current key on the mirror node (the id is public on-chain; the signature is not,
-//      so a watcher cannot redeem someone else's payment first);
+//   2. the redeemer is authenticated, either way being a secret that never goes on-chain, so a watcher
+//      cannot redeem someone else's payment first:
+//      - signature: the payer's signature over that canonical id, checked against the payer account's
+//        current key on the mirror node; or
+//      - claim: the claimToken from the 402 terms, an HMAC of the quote nonce that only the requester
+//        received. It must match the nonce in this payment's memo;
 //   3. the id has not been redeemed and is not being redeemed right now;
 //   4. the mirror record is that exact transaction, and its result is SUCCESS;
 //   5. its consensus time is within MAX_PAYMENT_AGE_S of now (bounds replay if the replay file is lost);
 //   6. its memo is "coach-x402:<nonce>" with a nonce this server issued, and it reached consensus
 //      while that quote was valid (judged at consensus time, so mirror lag never expires a paid quote);
 //   7. it moved at least the price, net, into the payee account (staking rewards excluded).
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { PublicKey } from "@hashgraph/sdk";
 import { MEMO_PREFIX, NETWORK } from "./config.mjs";
 import { normaliseTxId, payerOf } from "./txid.mjs";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
 const SIGNATURE_HEX = /^[0-9a-f]{128}$/i; // 64 bytes: ECDSA secp256k1 r||s, or Ed25519
-const NONCE = /^(\d{1,12})\.([0-9a-f]{16})$/;
+const NONCE = /^(\d{1,12})\.([0-9a-f]{16})\.([0-9a-f]{16})$/;
+const CLAIM_HEX = /^[0-9a-f]{32}$/i;
 const CLOCK_SKEW_S = 60;
 
 const reject = (code, reason, retryable = false) => ({ ok: false, code, reason, retryable });
 
-// Stateless quote nonce "<issuedAt>.<hmac16>": anyone can read it, only this server can mint it.
-export function createNonces({ secret, payee, ttlS }) {
-  const mac = (issuedAt) => createHmac("sha256", secret).update(`${payee}:${issuedAt}`).digest("hex").slice(0, 16);
+// Stateless quote nonce "<issuedAt>.<salt16>.<hmac16>": anyone can read it, only this server can mint it.
+// The random salt makes every quote unique. Without it, everyone quoted in the same second would share a
+// nonce, and so a claim token: someone fetching a quote every second could redeem any wallet payment.
+export function createNonces({ secret, payee, ttlS, random = () => randomBytes(8).toString("hex") }) {
+  const mac = (issuedAt, salt) => createHmac("sha256", secret).update(`${payee}:${issuedAt}:${salt}`).digest("hex").slice(0, 16);
+  // Domain-separated from the nonce MAC, and never written on-chain: knowing a memo does not give its claim token.
+  const claimFor = (nonce) => createHmac("sha256", secret).update(`claim:${payee}:${nonce}`).digest("hex").slice(0, 32);
   return {
-    issue: (now) => `${now}.${mac(now)}`,
+    issue: (now) => { const salt = random(); return `${now}.${salt}.${mac(now, salt)}`; },
+    claimFor,
+    claimMatches: (nonce, claim) => CLAIM_HEX.test(claim) && timingSafeEqual(Buffer.from(claimFor(nonce)), Buffer.from(claim.toLowerCase())),
     // Returns an error string, or null if a payment that reached consensus at `paidAt` (seconds) falls
     // inside the quote's window. NaN fails closed.
     check(nonce, paidAt) {
       const m = NONCE.exec(nonce);
       if (!m) return "invalid nonce in memo";
-      if (!timingSafeEqual(Buffer.from(mac(Number(m[1]))), Buffer.from(m[2]))) return "invalid nonce in memo (not issued by this server)";
+      if (!timingSafeEqual(Buffer.from(mac(Number(m[1]), m[2])), Buffer.from(m[3]))) return "invalid nonce in memo (not issued by this server)";
       const issuedAt = Number(m[1]);
       if (!(paidAt <= issuedAt + ttlS)) return `paid ${paidAt - issuedAt - ttlS}s after the quote expired; request a new quote`;
       if (!(paidAt >= issuedAt - CLOCK_SKEW_S)) return "paid before the quote was issued";
@@ -63,10 +74,11 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
         resource,
         description: "One coaching answer from the Coach agent",
         maxTimeoutSeconds: nonceTtlS,
-        extra: { nonce, memo: `${MEMO_PREFIX}${nonce}`, expiresAt: t + nonceTtlS },
-        proof: "Send the HBAR with the given memo, then retry with headers X-PAYMENT: <hedera transaction id> and " +
-          "X-PAYMENT-SIGNATURE: <hex signature by the paying account's key over the canonical id: " +
-          "shard.realm.num-seconds-nanos, no leading zeros, nanos as 9 digits, e.g. 0.0.1234-1733500000-012345678>",
+        extra: { nonce, memo: `${MEMO_PREFIX}${nonce}`, expiresAt: t + nonceTtlS, claimToken: nonces.claimFor(nonce) },
+        proof: "Send the HBAR with the given memo, then retry with header X-PAYMENT: <hedera transaction id> and either " +
+          "X-PAYMENT-CLAIM: <extra.claimToken; keep it private> or X-PAYMENT-SIGNATURE: <hex signature by the paying " +
+          "account's key over the canonical id: shard.realm.num-seconds-nanos, no leading zeros, nanos as 9 digits, " +
+          "e.g. 0.0.1234-1733500000-012345678>",
       }],
     };
   }
@@ -75,6 +87,7 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     const t = now();
     const txId = normaliseTxId(proof?.txId);
     if (!txId) return reject("malformed_tx_id", "X-PAYMENT is not a Hedera transaction id");
+    if (!proof?.signature && proof?.claim) return verifyByClaim(txId, String(proof.claim), t);
     const signature = String(proof?.signature ?? "");
     if (!SIGNATURE_HEX.test(signature)) return reject("malformed_signature", "missing or malformed X-PAYMENT-SIGNATURE (payer signature over the tx id)");
     if (store.isRedeemed(txId)) return reject("already_used", "payment already used");
@@ -90,13 +103,39 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
         : reject("in_progress", "this payment is being redeemed by another request; retry", true);
     }
     try {
-      const result = await checkTransaction(txId, t);
-      if (result.ok) store.redeem(txId);
-      return result;
+      const fetched = await fetchRecord(txId);
+      if (!fetched.ok) return fetched;
+      return settle(txId, evaluate(fetched.tx, txId, t));
     } finally {
       store.release(txId);
     }
   }
+
+  // Claim path: the claim is bound to the memo's nonce, so the record must be fetched to authenticate.
+  // Authentication still comes BEFORE the reservation, so a bogus claim can never block the real payer.
+  async function verifyByClaim(txId, claim, t) {
+    if (!CLAIM_HEX.test(claim)) return reject("malformed_claim", "malformed X-PAYMENT-CLAIM (the 32-hex claimToken from the 402 terms)");
+    if (store.isRedeemed(txId)) return reject("already_used", "payment already used");
+    const fetched = await fetchRecord(txId);
+    if (!fetched.ok) return fetched;
+    const nonce = memoNonce(fetched.tx);
+    if (nonce === null || !nonces.claimMatches(nonce, claim)) return reject("bad_claim", "claim token does not match this payment's quote");
+    if (!store.reserve(txId)) {
+      return store.isRedeemed(txId)
+        ? reject("already_used", "payment already used")
+        : reject("in_progress", "this payment is being redeemed by another request; retry", true);
+    }
+    try {
+      return settle(txId, evaluate(fetched.tx, txId, t)); // the record is immutable, so no second fetch is needed
+    } finally {
+      store.release(txId);
+    }
+  }
+
+  const settle = (txId, result) => {
+    if (result.ok) store.redeem(txId);
+    return result;
+  };
 
   async function checkPayerSignature(txId, signature) {
     const res = await fetchImpl(`${mirrorUrl}/api/v1/accounts/${payerOf(txId)}?transactions=false`);
@@ -117,7 +156,8 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     }
   }
 
-  async function checkTransaction(txId, t) {
+  // The parent record for txId, or a rejection.
+  async function fetchRecord(txId) {
     const res = await fetchImpl(`${mirrorUrl}/api/v1/transactions/${txId}`);
     if (res.status === 404) return reject("not_found", "transaction not found on the mirror node yet; retry in a few seconds", true);
     if (!res.ok) return reject("mirror_error", `mirror node error ${res.status}`, res.status >= 500 || res.status === 429);
@@ -129,6 +169,11 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
       .sort((a, b) => compareTimestamps(a.consensus_timestamp, b.consensus_timestamp));
     const tx = parents.find((r) => r.result === "SUCCESS") ?? parents[0];
     if (!tx) return reject("not_found", "no transaction in the mirror node response", true);
+    return { ok: true, tx };
+  }
+
+  // Every check on the record itself; pure, so it can run after the reservation without awaiting.
+  function evaluate(tx, txId, t) {
     // Fail closed: the record must be exactly the canonical id we reserved and the payer signed.
     if (tx.transaction_id !== txId) return reject("id_mismatch", `mirror node returned transaction ${tx.transaction_id}, not ${txId}`);
     if (tx.result !== "SUCCESS") return reject("tx_failed", `transaction result ${tx.result}`);
@@ -137,19 +182,24 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     const age = t - paidAt;
     if (!(age <= maxPaymentAgeS)) return reject("too_old", `payment too old (${age}s; max ${maxPaymentAgeS}s)`); // NaN fails closed
 
-    const memo = Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
-    if (!memo.startsWith(MEMO_PREFIX)) return reject("bad_memo", `memo does not carry a Coach quote nonce (expected "${MEMO_PREFIX}<nonce>")`);
-    const nonceErr = nonces.check(memo.slice(MEMO_PREFIX.length), paidAt);
+    const nonce = memoNonce(tx);
+    if (nonce === null) return reject("bad_memo", `memo does not carry a Coach quote nonce (expected "${MEMO_PREFIX}<nonce>")`);
+    const nonceErr = nonces.check(nonce, paidAt);
     if (nonceErr) return reject("bad_nonce", nonceErr);
 
     const paid = netTinybarTo(payee, tx);
     if (!(paid >= priceTinybar)) return reject("underpaid", `paid ${paid} tinybar to ${payee}, need ${priceTinybar}`);
 
-    return { ok: true, txId, paid, consensusTimestamp: tx.consensus_timestamp };
+    return { ok: true, txId, paid, payer: payerOf(txId), consensusTimestamp: tx.consensus_timestamp };
   }
 
   return { requirements, verify };
 }
+
+const memoNonce = (tx) => {
+  const memo = Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
+  return memo.startsWith(MEMO_PREFIX) ? memo.slice(MEMO_PREFIX.length) : null;
+};
 
 // Net HBAR into `account`, minus any staking reward paid to it in the same transaction
 // (a reward from 0.0.800 rides along whenever a staked account is touched; it is not a payment).

@@ -44,7 +44,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
     }
     let v;
     try {
-      v = await payments.verify({ txId, signature: req.headers["x-payment-signature"] });
+      v = await payments.verify({ txId, signature: req.headers["x-payment-signature"], claim: req.headers["x-payment-claim"] });
     } catch (e) {
       log.error(`verification error: ${e.message}`);
       return send(res, 502, { error: "could not reach the Hedera mirror node to verify the payment; retry", retryable: true });

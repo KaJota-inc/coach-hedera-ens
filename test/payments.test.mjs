@@ -28,7 +28,7 @@ describe("402 payment terms", () => {
     assert.equal(a.asset, "HBAR");
     assert.equal(a.payTo, PAYEE);
     assert.equal(a.maxAmountRequired, String(PRICE));
-    assert.match(a.extra.memo, /^coach-x402:\d+\.[0-9a-f]{16}$/);
+    assert.match(a.extra.memo, /^coach-x402:\d+\.[0-9a-f]{16}\.[0-9a-f]{16}$/);
     assert.equal(a.extra.memo, `coach-x402:${a.extra.nonce}`);
     assert.equal(a.extra.expiresAt, NOW + 10 + 600);
   });
@@ -195,7 +195,7 @@ describe("guard: the payment is bound to a quote from this server (memo nonce)",
     assert.equal((await verifier().verify(proof("0.0.9-1-23"), stubMirror({ records: [txRecord({ memo: null })] }))).code, "bad_memo");
   });
   it("rejects a forged nonce, a nonce from another secret, and a nonce for another payee", async () => {
-    for (const [i, nonce] of [`${NOW}.0123456789abcdef`, nonceAt(NOW, { secret: "another-secret-0123" }), nonceAt(NOW, { payee: "0.0.6006" })].entries()) {
+    for (const [i, nonce] of [`${NOW}.0123456789abcdef.0123456789abcdef`, `${NOW}.0123456789abcdef`, nonceAt(NOW, { secret: "another-secret-0123" }), nonceAt(NOW, { payee: "0.0.6006" })].entries()) {
       assert.equal((await verifier().verify(proof(`0.0.9-1-6${i}`), withMemo(`coach-x402:${nonce}`))).code, "bad_nonce", nonce);
     }
   });
