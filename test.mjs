@@ -143,5 +143,14 @@ await check("answer uses Gemini when it responds, template when it fails", async
   delete process.env.GEMINI_API_KEY;
 });
 
+await check("feed counts only SUCCESS Coach payments into the payee", () => {
+  const t = (result, memo, amount, account = "0.0.5005") => ({ result, transaction_id: "0.0.9-1-1", consensus_timestamp: "1.1",
+    memo_base64: Buffer.from(memo).toString("base64"), transfers: [{ account, amount }] });
+  const f = S.summariseFeed([t("SUCCESS", "coach-x402:1.ab", 100), t("INSUFFICIENT_PAYER_BALANCE", "coach-x402:1.ab", 100),
+    t("SUCCESS", "faucet", 500), t("SUCCESS", "coach-x402:1.ab", 100, "0.0.7")]);
+  assert.equal(f.count, 1);
+  assert.equal(f.totalTinybar, 100);
+});
+
 rmSync(dir, { recursive: true, force: true });
 console.log(`all ${passed} checks passed`);

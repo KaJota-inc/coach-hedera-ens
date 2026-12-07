@@ -174,6 +174,32 @@ export async function coachAnswer(question, fetchImpl = fetch) {
   }
 }
 
+// ---- public feed: SUCCESS Coach payments into the payee, straight from the mirror node ----
+let feedCache = { at: 0, body: null };
+export function summariseFeed(transactions) {
+  const payments = [];
+  for (const tx of transactions || []) {
+    if (tx.result !== "SUCCESS") continue;
+    const memo = Buffer.from(tx.memo_base64 || "", "base64").toString("utf8");
+    if (!memo.startsWith("coach-x402")) continue;
+    const amount = (tx.transfers || []).filter((t) => t.account === PAYEE && t.amount > 0).reduce((s, t) => s + t.amount, 0);
+    if (amount <= 0) continue;
+    payments.push({ txId: tx.transaction_id, payer: tx.transaction_id.split("-")[0], amount, consensusTimestamp: tx.consensus_timestamp,
+      hashscan: `https://hashscan.io/testnet/transaction/${tx.consensus_timestamp}` });
+  }
+  return { payee: PAYEE, network: NETWORK, priceTinybar: PRICE_TINYBARS, count: payments.length,
+    totalTinybar: payments.reduce((s, p) => s + p.amount, 0), payments };
+}
+async function feed(fetchImpl = fetch) {
+  if (feedCache.body && Date.now() - feedCache.at < 10_000) return feedCache.body;
+  const res = await fetchImpl(`${MIRROR}/api/v1/transactions?account.id=${PAYEE}&transactiontype=CRYPTOTRANSFER&result=success&order=desc&limit=100`);
+  if (!res.ok) throw new Error(`mirror node error ${res.status}`);
+  feedCache = { at: Date.now(), body: summariseFeed((await res.json()).transactions) };
+  return feedCache.body;
+}
+
+const LANDING = readFileSync(new URL("./public/index.html", import.meta.url), "utf8");
+
 function send(res, status, body, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", ...headers });
   res.end(JSON.stringify(body, null, 2));
@@ -182,8 +208,17 @@ function send(res, status, body, headers = {}) {
 export const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname === "/") {
-    return send(res, 200, { name: "Coach x402 on Hedera", paid: "/api/coach?q=...", price: `${PRICE_TINYBARS} tinybar`, payTo: PAYEE, network: NETWORK });
+    if ((req.headers.accept || "").includes("text/html")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return res.end(LANDING);
+    }
+    return send(res, 200, { name: "Coach x402 on Hedera", paid: "/api/coach?q=...", feed: "/api/feed", price: `${PRICE_TINYBARS} tinybar`, payTo: PAYEE, network: NETWORK });
   }
+  if (url.pathname === "/api/feed") {
+    try { return send(res, 200, await feed(), { "cache-control": "public, max-age=10" }); }
+    catch (e) { return send(res, 502, { error: e.message }); }
+  }
+  if (url.pathname === "/healthz") return send(res, 200, { ok: true });
   if (url.pathname === "/api/coach") {
     const txId = req.headers["x-payment"];
     if (!txId) return send(res, 402, paymentRequirements(url.pathname));

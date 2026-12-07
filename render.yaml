@@ -1,0 +1,25 @@
+# Render Blueprint: always-on Coach server (paid instance: no free-tier cold starts during judging).
+services:
+  - type: web
+    name: coach-x402-hedera
+    runtime: node
+    plan: starter            # paid, always on; the free plan sleeps after 15 min idle
+    branch: premium
+    buildCommand: npm ci
+    startCommand: node server.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: HEDERA_PAYEE_ACCOUNT
+        value: "0.0.11768485"
+      - key: USED_TXIDS_FILE
+        value: /var/data/used-txids.json
+      - key: NONCE_SECRET
+        generateValue: true  # Render generates a stable random secret
+      - key: GEMINI_API_KEY
+        sync: false          # set in the dashboard; never committed
+    disk:                    # keeps redeemed tx ids across deploys and restarts
+      name: coach-data
+      mountPath: /var/data
+      sizeGB: 1
