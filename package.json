@@ -1,12 +1,12 @@
 {
-  "name": "coach-hedera-ens",
+  "name": "coach-x402-hedera",
   "version": "0.1.0",
-  "description": "Pay-per-call agent endpoint: x402-style payments settled on Hedera testnet",
+  "description": "Pay-per-call AI endpoint: x402-style HTTP 402 payments in HBAR, verified on the Hedera testnet mirror node",
   "type": "module",
   "main": "server.mjs",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node test.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
     "agent": "node --env-file=.env agent.mjs",
     "setup-payee": "node --env-file=.env setup-payee.mjs"
   },
