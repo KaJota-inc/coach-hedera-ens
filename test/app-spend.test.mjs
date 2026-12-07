@@ -138,3 +138,23 @@ describe("wallet key parsing", () => {
     assert.throws(() => parsePrivateKey(secretish), (e) => !e.message.includes(secretish));
   });
 });
+
+describe("identity (ERC-8004)", () => {
+  it("serves a registration-v1 file, and names the on-chain registration in it and in the 402 terms once registered", async () => {
+    const app = await start({ env: { PUBLIC_URL: "https://hub.example/coach-hedera/", AGENT_ID: "232", LEDGER_TOPIC_ID: "0.0.4242" } });
+    const r = await app.get("/.well-known/agent-registration.json");
+    assert.equal(r.headers.get("access-control-allow-origin"), "*");
+    const f = await r.json();
+    assert.equal(f.type, "https://eips.ethereum.org/EIPS/eip-8004#registration-v1");
+    assert.deepEqual(f.registrations, [{ agentId: 232, agentRegistry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e" }]);
+    assert.equal(f.services.find((s) => s.name === "x402").endpoint, "https://hub.example/coach-hedera/api/coach");
+    assert.equal(f.services.find((s) => s.name === "hcs-ledger").endpoint, "hedera:testnet:0.0.4242");
+    const terms = (await (await app.get("/api/coach")).json()).accepts[0];
+    assert.deepEqual(terms.extra.erc8004, { registry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: "232" });
+  });
+  it("claims no registration before there is one, and rejects a non-https PUBLIC_URL", async () => {
+    const f = await (await (await start()).get("/.well-known/agent-registration.json")).json();
+    assert.deepEqual(f.registrations, []);
+    assert.throws(() => testConfig({ PUBLIC_URL: "http://plain.example" }), /PUBLIC_URL/);
+  });
+});

@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto";
 export const NETWORK = "hedera-testnet";
 export const MEMO_PREFIX = "coach-x402:";
 export const SPEND_MEMO_PREFIX = "coach-spend:"; // Coach buying one of its own inputs
+// ERC-8004 IdentityRegistry on Hedera testnet (chain 296), contract 0.0.7919997.
+export const ERC8004_REGISTRY = "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e";
 export const SWEEP_MEMO_PREFIX = "coach-sweep:"; // a withdrawal to the owner: not a cost
 const ACCOUNT_ID = /^\d{1,20}\.\d{1,20}\.\d{1,20}$/;
 // The mirror prints ids without leading zeros and amounts are matched by string, so "0.0.05005" must become "0.0.5005".
@@ -60,6 +62,8 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     teamAccounts: accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS),
     inputSellers: accountList("INPUT_SELLERS", env.INPUT_SELLERS), // accounts Coach buys its inputs from
     ledgerTopicId: accountList("LEDGER_TOPIC_ID", env.LEDGER_TOPIC_ID)[0] ?? null, // HCS topic for Coach's ledger
+    publicUrl: (env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "") || null,  // e.g. https://kajota-hub.onrender.com/coach-hedera
+    agentId: env.AGENT_ID ? int("AGENT_ID", null) : null,                  // ERC-8004 agentId, once registered
     // Coach spending its own HBAR on inputs (see spend-policy.mjs). Off unless COACH_ACCOUNT_KEY is set.
     spend: {
       x402Network: "hedera:testnet",
@@ -89,6 +93,7 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   if (!(config.priceTinybar <= s.priceMaxTinybar)) errors.push("PRICE_MAX_TINYBARS must be at least PRICE_TINYBARS");
   if (!(s.maxPerCallTinybar <= s.dailyCapTinybar)) errors.push("SPEND_MAX_PER_CALL_TINYBAR must not exceed SPEND_DAILY_CAP_TINYBAR");
   try { new URL(s.inputUrl); if (!s.inputUrl.startsWith("https://")) throw new Error(); } catch { errors.push("INPUT_URL must be an https URL"); }
+  if (config.publicUrl && !/^https:\/\/[^\s?#]+$/.test(config.publicUrl)) errors.push("PUBLIC_URL must be an https URL without query or fragment");
 
   if (errors.length) throw new Error(`Invalid configuration:\n  - ${errors.join("\n  - ")}`);
   if (!config.nonceSecret) {

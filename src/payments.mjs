@@ -19,7 +19,7 @@
 //   7. it moved at least the price, net, into the payee account (staking rewards excluded).
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { PublicKey } from "@hashgraph/sdk";
-import { MEMO_PREFIX, NETWORK } from "./config.mjs";
+import { ERC8004_REGISTRY, MEMO_PREFIX, NETWORK } from "./config.mjs";
 import { normaliseTxId, payerOf } from "./txid.mjs";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
@@ -83,7 +83,10 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
         resource,
         description: "One coaching answer from the Coach agent",
         maxTimeoutSeconds: nonceTtlS,
-        extra: { nonce, memo: `${MEMO_PREFIX}${nonce}`, expiresAt: t + nonceTtlS, claimToken: nonces.claimFor(nonce) },
+        extra: {
+          nonce, memo: `${MEMO_PREFIX}${nonce}`, expiresAt: t + nonceTtlS, claimToken: nonces.claimFor(nonce),
+          ...(config.agentId ? { erc8004: { registry: ERC8004_REGISTRY, agentId: String(config.agentId) } } : {}),
+        },
         proof: "Send the HBAR with the given memo, then retry with header X-PAYMENT: <hedera transaction id> and either " +
           "X-PAYMENT-CLAIM: <extra.claimToken; keep it private> or X-PAYMENT-SIGNATURE: <hex signature by the paying " +
           "account's key over the canonical id: shard.realm.num-seconds-nanos, no leading zeros, nanos as 9 digits, " +

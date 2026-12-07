@@ -6,10 +6,11 @@
 //   GET /api/feed     paid calls into the payee, cross-checked against redeemed ids
 //   GET /books        public P&L page; GET /api/books, the same as JSON (see books.mjs for the rules)
 //   GET /api/status   mode (active / frugal / shutdown), current price, balance, today's spend
+//   GET /.well-known/agent-registration.json   ERC-8004 registration file (the agentURI)
 //   GET /healthz      liveness
 import http from "node:http";
 import { readFileSync } from "node:fs";
-import { NETWORK } from "./config.mjs";
+import { ERC8004_REGISTRY, NETWORK } from "./config.mjs";
 import { coachAnswer } from "./coach.mjs";
 import { createBooks } from "./books.mjs";
 import { coalesced } from "./coalesce.mjs";
@@ -132,6 +133,8 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
           });
         case "/healthz":
           return send(res, 200, { ok: true });
+        case "/.well-known/agent-registration.json":
+          return send(res, 200, registrationFile(config), { "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
         case "/api/status":
           return send(res, 200, { ...(await standing()), spend: policy.status(), ledger: ledger?.status() ?? null, floorPriceTinybar: config.priceTinybar,
             sellers: config.inputSellers, network: NETWORK, payTo: config.payee }, { "cache-control": "no-store" });
@@ -163,4 +166,28 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
   });
 
   return { server, payments, store };
+}
+
+// ERC-8004 registration file (registration-v1). Served by Coach itself, so the on-chain agentURI points at a
+// document that always matches the running agent.
+export function registrationFile(config) {
+  const base = config.publicUrl ?? "";
+  return {
+    type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+    name: "Coach",
+    description: "A pay-per-call business coach for small traders. Pay testnet HBAR per answer via an x402-style " +
+      "402 quote on Hedera; Coach buys its own inference from another x402 agent, publishes every call to an HCS " +
+      "ledger, and keeps public books where every row is a HashScan link.",
+    services: [
+      { name: "web", endpoint: `${base}/` },
+      { name: "x402", endpoint: `${base}/api/coach`, version: "hedera-transfer/1" },
+      { name: "books", endpoint: `${base}/books` },
+      { name: "hedera-account", endpoint: `hedera:testnet:${config.payee}` },
+      ...(config.ledgerTopicId ? [{ name: "hcs-ledger", endpoint: `hedera:testnet:${config.ledgerTopicId}` }] : []),
+    ],
+    x402Support: true,
+    active: !config.spend.paused,
+    registrations: config.agentId ? [{ agentId: config.agentId, agentRegistry: ERC8004_REGISTRY }] : [],
+    supportedTrust: ["reputation"],
+  };
 }
