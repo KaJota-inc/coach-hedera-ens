@@ -7,13 +7,21 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { PublicKey } from "@hashgraph/sdk";
 
-const PORT = Number(process.env.PORT || 4021);
+// Fail closed on config: a non-numeric PRICE_TINYBARS used to become NaN, and `paid < NaN` is false (any amount passed).
+function posInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const v = Number(raw);
+  if (!Number.isSafeInteger(v) || v <= 0) throw new Error(`${name} must be a positive integer, got "${raw}"`);
+  return v;
+}
+const PORT = posInt("PORT", 4021);
 const PAYEE = process.env.HEDERA_PAYEE_ACCOUNT || "0.0.0"; // set to your testnet account id
-const PRICE_TINYBARS = Number(process.env.PRICE_TINYBARS || 10_000_000); // 0.1 HBAR
+const PRICE_TINYBARS = posInt("PRICE_TINYBARS", 10_000_000); // 0.1 HBAR
 const MIRROR = process.env.HEDERA_MIRROR || "https://testnet.mirrornode.hedera.com";
 const NETWORK = "hedera-testnet";
-const NONCE_TTL_S = Number(process.env.NONCE_TTL_S || 600); // a 402 quote is valid for 10 min
-const MAX_PAYMENT_AGE_S = Number(process.env.MAX_PAYMENT_AGE_S || 600); // payment must be this recent
+const NONCE_TTL_S = posInt("NONCE_TTL_S", 600); // a 402 quote is valid for 10 min
+const MAX_PAYMENT_AGE_S = posInt("MAX_PAYMENT_AGE_S", 600); // payment must be this recent
 const MEMO_PREFIX = "coach-x402:";
 const USED_TXIDS_FILE = process.env.USED_TXIDS_FILE || "./data/used-txids.json";
 if (process.env.NONCE_SECRET === "change-me") throw new Error("NONCE_SECRET is the .env.example placeholder; set a long random secret (nonces would be forgeable).");
@@ -150,7 +158,7 @@ export async function verifyPayment(proof, fetchImpl = fetch, now = nowSec()) {
 
 // ---- the paid product: a short coaching answer from Gemini, with a template fallback ----
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 8000);
+const GEMINI_TIMEOUT_MS = posInt("GEMINI_TIMEOUT_MS", 8000);
 const COACH_PROMPT = "You are Coach, a concise business coach for small merchants and informal traders in emerging markets. " +
   "Answer in at most 90 words: one clear recommendation, two concrete next steps, and one number to track this week. Plain text, no markdown headings.";
 
@@ -227,7 +235,7 @@ function send(res, status, body, headers = {}) {
 }
 
 // ---- per-IP limit on payment proofs: each one costs mirror-node lookups ----
-const PROOFS_PER_MIN = Number(process.env.PROOFS_PER_MIN || 30); // the agent needs at most ~15/min while waiting on the mirror
+const PROOFS_PER_MIN = posInt("PROOFS_PER_MIN", 30); // the agent needs at most ~15/min while waiting on the mirror
 const proofHits = new Map(); // ip -> { window, n }
 export function allowProof(ip, now = nowSec()) {
   const window = Math.floor(now / 60);
@@ -239,8 +247,17 @@ export function allowProof(ip, now = nowSec()) {
 // Behind Render's proxy the last X-Forwarded-For hop is the address the proxy saw; earlier hops are client-supplied.
 const clientIp = (req) => (req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean).pop() || req.socket.remoteAddress;
 
-export const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+export const server = http.createServer((req, res) => {
+  // An async handler's rejection is unhandled and kills the process (one bad request = outage), so catch everything.
+  handle(req, res).catch((e) => {
+    console.error(`request failed: ${e.message}`);
+    if (!res.headersSent) send(res, 400, { error: "bad request" }); else res.destroy();
+  });
+});
+
+async function handle(req, res) {
+  // Fixed base: the Host header is client-controlled and an invalid one made `new URL` throw.
+  const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/") {
     if ((req.headers.accept || "").includes("text/html")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -267,7 +284,7 @@ export const server = http.createServer(async (req, res) => {
     }
   }
   send(res, 404, { error: "not found" });
-});
+}
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   server.listen(PORT, () => console.log(`Coach x402 on Hedera listening on http://localhost:${PORT} (payTo ${PAYEE})`));

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import net from "node:net";
 import { PrivateKey } from "@hashgraph/sdk";
 
 const dir = mkdtempSync(join(tmpdir(), "coach-test-"));
@@ -197,6 +198,26 @@ await check("an unparseable payer key from the mirror is a clean rejection", asy
     ? { status: 200, ok: true, json: async () => ({ key: { _type: "ECDSA_SECP256K1", key: "zz-not-hex" } }) }
     : { status: 200, ok: true, json: async () => txBody() };
   assert.match((await verify(proof("0.0.9-1-40"), garbled)).reason, /could not be parsed/);
+});
+
+// robustness: one bad request must not take the server down
+await check("a malformed Host header gets a 400 and the server keeps serving", async () => {
+  await new Promise((r) => S.server.listen(0, "127.0.0.1", r));
+  const { port } = S.server.address();
+  const raw = await new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1", () => sock.end("GET /healthz HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n"));
+    let out = ""; sock.on("data", (d) => (out += d)); sock.on("end", () => resolve(out)); sock.on("error", reject);
+  });
+  assert.match(raw, /^HTTP\/1\.1 (200|400)/);
+  await new Promise((r) => setTimeout(r, 50)); // give an unhandled rejection the chance to crash us
+  const res = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(res.status, 200);
+  await new Promise((r) => S.server.close(r));
+});
+await check("a non-numeric price refuses to boot instead of accepting any amount", async () => {
+  process.env.PRICE_TINYBARS = "abc";
+  await assert.rejects(load(6), /PRICE_TINYBARS must be a positive integer/);
+  process.env.PRICE_TINYBARS = "100";
 });
 
 rmSync(dir, { recursive: true, force: true });
