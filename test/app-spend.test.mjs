@@ -24,7 +24,7 @@ async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, s
       const paid = req.headers.has("payment-signature");
       sellerCalls.push(paid);
       if (!paid) return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, error: "pay", resource: { url, description: "", mimeType: "" },
-        accepts: [{ scheme: "exact", network: "hedera:testnet", asset: "0.0.0", payTo: SELLER, amount: sellerAmount, maxTimeoutSeconds: 300, extra: {} }] }) } });
+        accepts: [{ scheme: "exact", network: "hedera:testnet", asset: "0.0.0", payTo: SELLER, amount: sellerAmount, maxTimeoutSeconds: 300, extra: { feePayer: "0.0.7162784" } }] }) } });
       return new Response(JSON.stringify({ choices: [{ message: { content: "Bought answer." } }] }), { status: 200,
         headers: { "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: "0.0.7162784@1.2", network: "hedera:testnet" }) } });
     }
@@ -98,6 +98,29 @@ describe("HTTP: every paid call is entered in the ledger", () => {
     assert.deepEqual(e.input, { tx: "0.0.7162784@1.2", tinybar: 6_160_041, seller: SELLER });
     assert.deepEqual([e.type, e.price, e.source], ["call", 10_000_000, "x402:nvidia/nemotron-3.5-bolt"]);
     assert.equal((await (await app.get("/api/status")).json()).ledger.published, 1);
+  });
+});
+
+describe("HTTP: ledger entries agree with the books (re-review findings)", () => {
+  const redeem = async (app, txId, transfers) => {
+    app.setMirror(stubMirror({ records: [txRecord({ memo: memoB64(`coach-x402:${nonceAt(NOW, { price: 10_000_000 })}`), amount: 10_000_000, ...(transfers && { transfers }) })] }));
+    const p = proof(txId);
+    return fetch(`${app.base}/api/coach?q=x`, { headers: { "x-payment": p.txId, "x-payment-signature": p.signature } });
+  };
+  it("marks an entry 'team' when a team account is debited, even if an outsider paid the fee", async () => {
+    const entries = [];
+    const app = await start({ ledger: { record: (e) => entries.push(e), status: () => ({}) }, env: { TEAM_ACCOUNTS: "0.0.77" } });
+    const res = await redeem(app, "0.0.9-1-340", [{ account: "0.0.5005", amount: 10_000_000 }, { account: "0.0.77", amount: -10_000_000 }, { account: "0.0.9", amount: -5 }]);
+    assert.equal(res.status, 200);
+    assert.equal(entries[0].revenue.team, true);
+  });
+  it("still records a call it serves while paused: only a low balance stops ledger fees", async () => {
+    const entries = [];
+    const app = await start({ env: { PAUSED: "1" }, ledger: { record: (e) => entries.push(e), status: () => ({}) } });
+    const res = await redeem(app, "0.0.9-1-350");
+    assert.equal(res.status, 200);
+    assert.equal(entries.length, 1);
+    assert.equal(app.sellerCalls.length, 0);
   });
 });
 

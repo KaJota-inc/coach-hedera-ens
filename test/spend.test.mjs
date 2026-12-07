@@ -6,6 +6,8 @@ import { encodePaymentRequiredHeader, encodePaymentResponseHeader, decodePayment
 import { createInputBuyer } from "../src/inputs.mjs";
 import { adaptivePrice, createSpendPolicy } from "../src/spend-policy.mjs";
 import { createRequire } from "node:module";
+import { chmodSync } from "node:fs";
+import { dirname } from "node:path";
 import { quietLog, tmpFile } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
@@ -91,6 +93,19 @@ describe("spend policy: caps", () => {
     ask(policy({ stateFile })).settle({ status: "paid" });
     assert.equal(policy({ stateFile }).status().spentTinybar, 6_000_000);
     assert.equal(policy({ stateFile, at: T0 + DAY_MS }).status().spentTinybar, 0);
+  });
+  it("stops buying when the state cannot be saved (a restart would forget the spend), and resumes once it can", () => {
+    const stateFile = tmpFile("spend.json");
+    const dir = dirname(stateFile);
+    const p = policy({ stateFile });
+    chmodSync(dir, 0o555); // the rename into place now fails
+    try {
+      ask(p).settle({ status: "paid" });
+      assert.equal(ask(p).reason, "state_not_persisted");
+      assert.equal(p.mode(5 * HBAR).reason, "spend state cannot be saved");
+    } finally { chmodSync(dir, 0o755); }
+    p.observeQuote(6_100_000); // the next successful write clears it
+    assert.equal(ask(p).ok, true);
   });
   it("keeps the reserve floor, counting in-flight and just-settled spend the mirror balance does not show yet", () => {
     const p = policy();
@@ -206,6 +221,14 @@ describe("buyer: through the real x402 client", () => {
   it("never accepts an offer that makes Coach the fee payer", () => {
     const p = policy({ selfAccount: "0.0.5005" });
     assert.deepEqual(p.select([offer({ extra: { feePayer: "0.0.5005" } }), offer()]).length, 1);
+  });
+  it("rejects every other spelling of Coach as fee payer, and a missing one (the signer parses them all as Coach)", () => {
+    const p = policy({ selfAccount: "0.0.5005" });
+    for (const feePayer of ["0.0.05005", "0.0.5005-abcde", "00.0.5005", " 0.0.5005", undefined, 5005, ["0.0.5005"], "0x000000000000000000000000000000000000138d"]) {
+      assert.deepEqual(p.select([offer({ extra: { feePayer } })]), [], String(feePayer));
+    }
+    assert.deepEqual(p.select([offer({ extra: {} })]), []);
+    assert.equal(p.select([offer({ extra: { feePayer: "0.0.7162784" } })]).length, 1);
   });
   it("reports a paid-but-empty answer as a failure, with the purchase attached", async () => {
     const p = policy();

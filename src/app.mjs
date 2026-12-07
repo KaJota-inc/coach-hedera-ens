@@ -100,16 +100,21 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
     }
     const question = url.searchParams.get("q");
     let answer = null;
-    if (buy && (await standing()).mode === "active") {
+    const before = await standing(); // one read per call: balance is coalesced, and this is also the ledger's check
+    if (buy && before.mode === "active") {
       const bought = await buy(String(question ?? "").slice(0, 500).trim() || "How do I grow my small shop?", { revenueTinybar: v.paid });
       if (bought.ok) answer = { answer: bought.answer, source: `x402:${bought.model}`, input: bought.purchase };
       else log.warn(`input not bought (${bought.reason}); answering from the fallback`);
     }
     answer ??= await coachAnswer(question, { ...config.gemini, fetch: fetchImpl, log });
-    const shuttingDown = (await standing()).mode === "shutdown"; // below the hard floor, stop paying ledger fees too
-    if (!shuttingDown) ledger?.record({
+    // Below the hard floor, stop paying ledger fees too. Only the balance decides this: an operator pause stops
+    // new quotes but must not silently drop the record of a call Coach still serves. An unknown balance records.
+    // (A purchase cannot cross the floor: buying needs balance >= reserve + per-call cap, and reserve > hard floor.)
+    const low = before.balanceTinybar !== null && before.balanceTinybar < sp.shutdownFloorTinybar;
+    const team = config.teamAccounts.includes(v.payer) || (v.debited ?? []).some((a) => config.teamAccounts.includes(a)); // as books and feed
+    if (!low) ledger?.record({
       type: "call", at: new Date(now() * 1000).toISOString(), price: v.price, source: answer.source,
-      revenue: { tx: v.txId, payer: v.payer, tinybar: v.paid, team: config.teamAccounts.includes(v.payer) },
+      revenue: { tx: v.txId, payer: v.payer, tinybar: v.paid, team },
       input: answer.input ? { tx: answer.input.txId, tinybar: answer.input.tinybar, seller: answer.input.seller } : null,
     });
     return send(res, 200, answer, {

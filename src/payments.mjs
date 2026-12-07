@@ -203,7 +203,8 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     const paid = netTinybarTo(payee, tx);
     if (!(paid >= need)) return reject("underpaid", `paid ${paid} tinybar to ${payee}, need ${need}`);
 
-    return { ok: true, txId, paid, price: need, payer: payerOf(txId), consensusTimestamp: tx.consensus_timestamp };
+    const debited = [...new Set((tx.transfers ?? []).filter((x) => x.amount < 0).map((x) => x.account))]; // for team attribution
+    return { ok: true, txId, paid, price: need, payer: payerOf(txId), debited, consensusTimestamp: tx.consensus_timestamp };
   }
 
   return { requirements, verify };

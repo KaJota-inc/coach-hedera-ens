@@ -9,10 +9,11 @@ const FACILITATOR = "0.0.7162784";
 const b64 = (s) => Buffer.from(s).toString("base64");
 let seq = 0;
 // One mirror-node row touching Coach's account (PAYEE).
-const row = ({ payer = "0.0.21", memo = "coach-x402:1.a.b", result = "SUCCESS", name = "CRYPTOTRANSFER", ts = NOW, transfers }) => ({
-  transaction_id: `${payer}-${ts}-${++seq}`, result, name, memo_base64: b64(memo), consensus_timestamp: `${ts}.000000001`,
-  transfers,
-});
+// Like the real mirror node, every record has its own consensus timestamp.
+const row = ({ payer = "0.0.21", memo = "coach-x402:1.a.b", result = "SUCCESS", name = "CRYPTOTRANSFER", ts = NOW, transfers }) => {
+  const n = ++seq;
+  return { transaction_id: `${payer}-${ts}-${n}`, result, name, memo_base64: b64(memo), consensus_timestamp: `${ts}.${String(n).padStart(9, "0")}`, transfers };
+};
 const paid = (payer, amount = PRICE, extra = {}) => row({ payer, ...extra, transfers: [{ account: PAYEE, amount }, { account: payer, amount: -amount - 5 }, { account: "0.0.3", amount: 5 }] });
 
 const summarise = (txs, opts = {}) => summariseBooks(txs, {
@@ -47,13 +48,39 @@ describe("books: attribution and double counting (review findings)", () => {
   });
   it("counts each transaction once, and only its parent record", () => {
     const p = paid("0.0.21");
-    const b = summarise([p, { ...p }, { ...p, nonce: 1 }, { ...p, transaction_id: "0.0.21-9-9", scheduled: true }]);
+    const later = (n) => `${NOW}.${String(900_000_000 + n)}`; // child and scheduled records have their own timestamps
+    const b = summarise([p, { ...p }, { ...p, nonce: 1, consensus_timestamp: later(1) }, { ...p, transaction_id: "0.0.21-9-9", scheduled: true, consensus_timestamp: later(2) }]);
     assert.equal(b.revenue.outsideTinybar, PRICE);
   });
   it("counts a 'coach-sweep:' outflow as a cost unless it goes to a team account", () => {
     const sweep = (to) => row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_005 }, { account: to, amount: 1_000 }, { account: "0.0.98", amount: 5 }] });
     assert.equal(summarise([sweep("0.0.4444")]).costs.otherTinybar, 1_005);
-    assert.equal(summarise([sweep("0.0.11768477")]).costs.totalTinybar, 0);
+    assert.equal(summarise([sweep("0.0.11768477")]).costs.totalTinybar, 5, "only the network fee: the withdrawal itself is excluded");
+  });
+});
+
+describe("books: records the re-review found hidden", () => {
+  it("a failed duplicate listed first does not shadow the SUCCESS record's fee", () => {
+    const ok = row({ payer: PAYEE, memo: "", name: "CONSENSUSSUBMITMESSAGE", ts: NOW, transfers: [{ account: PAYEE, amount: -90_000 }, { account: "0.0.98", amount: 90_000 }] });
+    const dup = { ...ok, result: "DUPLICATE_TRANSACTION", consensus_timestamp: `${NOW}.000000009`, transfers: [{ account: "0.0.3", amount: -90_000 }, { account: "0.0.98", amount: 90_000 }] };
+    assert.equal(summarise([dup, ok]).costs.ledgerTinybar, 90_000);
+    const pay = paid("0.0.21");
+    assert.equal(summarise([{ ...pay, result: "DUPLICATE_TRANSACTION", consensus_timestamp: `${NOW}.000000009`, transfers: [] }, pay]).revenue.outsideTinybar, PRICE);
+  });
+  it("a sweep memo excludes only the team's share; the rest of the outflow is a cost", () => {
+    const tx = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -19_900_000_005 }, { account: "0.0.11768477", amount: 10_000_000_000 }, { account: "0.0.4444", amount: 9_900_000_000 }, { account: "0.0.98", amount: 5 }] });
+    const b = summarise([tx]);
+    assert.equal(b.costs.otherTinybar, 9_900_000_005);
+    const cost = b.rows.find((r) => r.kind === "cost");
+    assert.equal(cost.to, "0.0.4444");
+    assert.equal(b.rows.find((r) => r.kind === "excluded").amount, 10_000_000_000);
+  });
+  it("a scheduled execution that moves Coach's HBAR out is a cost; one moving HBAR in is never revenue", () => {
+    const out = row({ payer: PAYEE, memo: "", transfers: [{ account: PAYEE, amount: -5_000_000_000 }, { account: "0.0.4444", amount: 5_000_000_000 }] });
+    assert.equal(summarise([{ ...out, scheduled: true }]).costs.totalTinybar, 5_000_000_000);
+    const pay = paid("0.0.21");
+    const b = summarise([{ ...pay, scheduled: true }]);
+    assert.deepEqual([b.revenue.outsideTinybar, b.rows[0].reason], [0, "scheduled transfer"]);
   });
 });
 
@@ -80,10 +107,11 @@ describe("books: costs", () => {
       fee("coach-spend:gemini", "CRYPTOTRANSFER", "SUCCESS", [{ account: "0.0.5555", amount: 200 }]),
       fee("coach-sweep:owner", "CRYPTOTRANSFER", "SUCCESS", [{ account: "0.0.11768477", amount: 9_000 }]),
     ]);
-    assert.deepEqual([b.costs.ledgerTinybar, b.costs.otherTinybar, b.costs.inputTinybar], [100, 150, 250]);
-    assert.equal(b.costs.totalTinybar, 500);
+    assert.deepEqual([b.costs.ledgerTinybar, b.costs.otherTinybar, b.costs.inputTinybar], [100, 200, 250]); // other includes the sweep's fee
+    assert.equal(b.costs.totalTinybar, 550);
     assert.equal(b.rows.filter((r) => r.failed).length, 1, "the failed submit still cost its fee");
-    assert.deepEqual(b.rows.at(-1), { ...b.rows.at(-1), kind: "excluded", reason: "withdrawal to owner", to: "0.0.11768477" });
+    const w = b.rows.find((r) => r.kind === "excluded");
+    assert.deepEqual([w.reason, w.to, w.amount], ["withdrawal to owner", "0.0.11768477", 9_000]);
   });
 });
 

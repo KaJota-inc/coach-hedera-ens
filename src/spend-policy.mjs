@@ -26,6 +26,7 @@ export function createSpendPolicy({
   const allowed = new Set(allowedPayTo);
   let state = load();
   let inFlight = 0;
+  let unsaved = false; // the last write of the state failed: a restart would forget today's spend, so stop buying
   const settledRecently = []; // [{ at, amount }]
 
   function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null }; }
@@ -52,7 +53,8 @@ export function createSpendPolicy({
       mkdirSync(dirname(stateFile), { recursive: true });
       writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
       renameSync(`${stateFile}.tmp`, stateFile);
-    } catch (e) { log.error(`spend state not persisted: ${e.message}`); }
+      unsaved = false;
+    } catch (e) { unsaved = true; log.error(`spend state not persisted, buying stops until it is: ${e.message}`); }
   }
   function roll() {
     const d = dayOf(now());
@@ -64,12 +66,19 @@ export function createSpendPolicy({
     return settledRecently.reduce((s, x) => s + x.amount, 0);
   };
   const amountOf = (r) => (/^\d{1,15}$/.test(String(r?.amount)) ? Number(r.amount) : NaN);
+  // The fee payer must be a plain canonical account id that is not Coach. The signer parses it with
+  // AccountId.fromString, which also reads "0.0.0123", "0.0.123-abcde" (checksum) and aliases as account 123, so a
+  // raw string comparison would let any of those spellings name Coach. Anything not canonical fails closed.
+  const feePayerOk = (r) => {
+    const fp = r.extra?.feePayer;
+    return typeof fp === "string" && /^0\.0\.[1-9]\d{0,14}$/.test(fp) && fp !== selfAccount;
+  };
 
   // The x402 PaymentPolicy: which of a seller's offers Coach may even consider. The facilitator must pay the
   // network fee: an offer naming Coach itself as fee payer would charge Coach outside every cap.
   function select(requirements) {
     return (requirements ?? []).filter((r) => r.scheme === "exact" && r.network === network && r.asset === HBAR_ASSET &&
-      allowed.has(r.payTo) && (selfAccount === null || r.extra?.feePayer !== selfAccount) &&
+      allowed.has(r.payTo) && feePayerOk(r) &&
       amountOf(r) > 0 && amountOf(r) <= maxPerCallTinybar);
   }
 
@@ -77,6 +86,7 @@ export function createSpendPolicy({
     roll();
     if (paused) return { mode: "shutdown", reason: "paused by the operator" };
     if (!Number.isFinite(balanceTinybar)) return { mode: "frugal", reason: "balance unknown" };
+    if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
     if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };
     if (balanceTinybar - inFlight - recentlySettled() < reserveFloorTinybar + maxPerCallTinybar) return { mode: "frugal", reason: "balance near the reserve floor" };
     if (state.spentTinybar + inFlight + maxPerCallTinybar > dailyCapTinybar) return { mode: "frugal", reason: "daily spend cap reached" };
@@ -88,6 +98,7 @@ export function createSpendPolicy({
     roll();
     const no = (reason) => ({ ok: false, reason });
     if (paused) return no("paused");
+    if (unsaved) return no("state_not_persisted");
     if (!allowed.has(payTo)) return no("seller_not_allowed");
     if (!(Number.isSafeInteger(amount) && amount > 0)) return no("bad_amount");
     if (amount > maxPerCallTinybar) return no("over_per_call_cap");

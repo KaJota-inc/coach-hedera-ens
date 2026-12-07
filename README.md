@@ -101,7 +101,7 @@ customer                                Coach                                  H
 
 ## Payment and spend integrity
 
-Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (104 of 104 on 7 Dec 2026). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
+Each guard has a test that fails when the guard is removed. [`scripts/mutate.mjs`](scripts/mutate.mjs) neutralises the guards one at a time across the payment path, the books and the spend policy, and `npm test` must catch every mutant (117 of 117 on 7 Dec 2026). An independent review of the pay and spend paths (7 Dec 2026) found no critical or high issues. It found two medium ones, both now fixed and tested:
 - A seller reporting a failed settlement, while submitting Coach's signed transfer anyway, escaped the daily cap. Any signed purchase is now counted unless settlement is proven.
 - A missing or corrupt spend-state file reset the cap. It now persists, and fails closed.
 
@@ -114,6 +114,13 @@ It also found six low ones. Five are fixed:
 
 The sixth, v1 quotes rejected at deploy, is listed under known limits.
 
+A second, fresh review of those fixes found that three of them were incomplete. All are now closed, each with a test built from the reviewer's probe:
+- **Fee-payer guard.** It compared strings, but the signer parses `0.0.05005` or `0.0.5005-abcde` as Coach. Only a canonical account other than Coach is now accepted, and a missing fee payer is rejected.
+- **Books deduplication.** Rows were deduplicated by transaction id, so a failed duplicate record could hide the real fee. Rows are now deduplicated by consensus record. Scheduled executions, which move real HBAR, are kept as costs.
+- **Sweeps.** Only the share credited to the team is excluded; the rest of the outflow, and the sweep's network fee, are costs.
+
+That review also found two smaller issues, both fixed. First, an operator pause dropped ledger entries for calls Coach still served. Second, the ledger's team flag disagreed with the books. Separately, a failed save of the spend state now stops buying until a save succeeds, so a restart cannot forget the day's spend.
+
 | Attack or failure | Defence |
 |---|---|
 | Front-running a payment seen on the ledger | Payer signature, or a claim token the ledger never sees |
@@ -124,7 +131,7 @@ The sixth, v1 quotes rejected at deploy, is listed under known limits.
 | Coach overspending | Seller allow-list, testnet HBAR only, per-call and daily caps (persisted), a reserve floor that counts in-flight and just-settled spend, and never paying more than the call earned |
 | A purchase whose outcome is unknown or reported failed after signing | Counted as spent: the signed transfer could still be submitted, so the cap errs towards spending less |
 | Leaking Coach's key | Read only from `COACH_ACCOUNT_KEY`; non-enumerable in config, so no log or JSON includes it; errors never echo it; the setup script writes it to a 0600 file and never prints it |
-| Inflated books | Only redeemed, full-price payments count, from parent records, each transaction once; "team" means the fee payer or any debited account is the team's; every outflow is a cost, including fees on failed transactions; paging stops at the account's creation time |
+| Inflated books | Only redeemed, full-price payments count, from parent records, each consensus record once; "team" means the fee payer or any debited account is the team's; every outflow is a cost, including fees on failed transactions; paging stops at the account's creation time |
 | XSS through memos (anyone can write one) | Pages render every value with `textContent` |
 
 **Known limits.**
