@@ -2,6 +2,7 @@
 // then retries with the transaction id plus its signature as proof, and prints the answer.
 // Run: npm run agent -- "how should I price my product?"
 import { Client, Hbar, HbarUnit, PrivateKey, TransferTransaction } from "@hashgraph/sdk";
+import { retryDecision } from "./src/retry.mjs";
 import { normaliseTxId } from "./src/txid.mjs";
 
 const { HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY } = process.env;
@@ -68,11 +69,11 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     console.log("X-PAYMENT-RESPONSE:", res.headers.get("x-payment-response"));
     process.exit(0);
   }
-  if (!body.retryable && res.status < 500) fail(`Payment rejected (${res.status} ${body.code ?? ""}): ${body.error}`);
   // Rate-limited or not yet visible: wait rather than abandon a paid call. The server judges the quote at
   // consensus time and accepts proofs for MAX_PAYMENT_AGE_S (default 30 min) after it, so waiting is safe.
-  const wait = res.status === 429 ? Math.min(60, Number(res.headers.get("retry-after")) || 10) : 2;
-  log("...", `${body.error ?? `HTTP ${res.status}`} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in ${wait}s`);
-  await sleep(wait * 1000);
+  const next = retryDecision(res.status, body, res.headers.get("retry-after"));
+  if (!next.retry) fail(`Payment rejected (${res.status} ${body.code ?? ""}): ${body.error}`);
+  log("...", `${body.error ?? `HTTP ${res.status}`} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in ${next.waitS}s`);
+  await sleep(next.waitS * 1000);
 }
 fail("Gave up waiting for the server to verify the payment.");
