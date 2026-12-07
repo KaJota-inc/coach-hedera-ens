@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 // Fixed-window limit on payment proofs per client IP: each proof costs two mirror-node lookups.
 export function createRateLimiter({ perMinute }) {
   const hits = new Map(); // ip -> { window, n }
@@ -13,12 +15,19 @@ export function createRateLimiter({ perMinute }) {
   };
 }
 
-// Behind a proxy (Render), the last X-Forwarded-For hop is the address the proxy saw; earlier hops are
-// client-supplied. Without a proxy the header is entirely client-supplied, so it is ignored.
+// The rate-limit key. Without a proxy, X-Forwarded-For is entirely client-supplied, so it is ignored.
+// Behind proxies (TRUST_PROXY=1: Render, then the hub's Caddy), use the RIGHTMOST PUBLIC address. Proxies
+// append, so entries a client injects sit to the left of the one the edge proxy recorded, and private hops
+// to its right are our own proxies. Taking the last hop blindly would put every client in one bucket.
+const PRIVATE_IP = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:|::ffff:(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.))/i;
+
+export function pickClientIp(forwardedFor, remoteAddress) {
+  const hops = String(forwardedFor ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  for (let i = hops.length - 1; i >= 0; i--) if (isIP(hops[i]) && !PRIVATE_IP.test(hops[i])) return hops[i]; // junk tokens are skipped
+  return remoteAddress;
+}
+
 export function clientIp(req, trustProxy) {
-  if (trustProxy) {
-    const last = String(req.headers["x-forwarded-for"] ?? "").split(",").map((s) => s.trim()).filter(Boolean).pop();
-    if (last) return last;
-  }
-  return req.socket.remoteAddress ?? "unknown";
+  const remote = req.socket.remoteAddress ?? "unknown";
+  return trustProxy ? pickClientIp(req.headers["x-forwarded-for"], remote) : remote;
 }

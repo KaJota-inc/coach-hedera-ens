@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { coachAnswer } from "../src/coach.mjs";
 import { createFeed, summariseFeed } from "../src/feed.mjs";
+import { clientIp, pickClientIp } from "../src/rate-limit.mjs";
 import { PAYEE, PRICE, quietLog, testConfig } from "./helpers.mjs";
 
 describe("coach answer", () => {
@@ -67,5 +68,22 @@ describe("earnings feed: mirror-node load", () => {
     t = 15_000;
     await assert.rejects(feed(), /429/);
     assert.equal(calls, 2, "a cached failure is not retried inside the window");
+  });
+});
+
+describe("rate-limit key", () => {
+  it("is the rightmost public, well-formed X-Forwarded-For hop", () => {
+    // behind Render + the hub's Caddy: client-injected, then what Render saw, then private proxy hops
+    assert.equal(pickClientIp("6.6.6.6, 203.0.113.7, 10.1.2.3", "127.0.0.1"), "203.0.113.7");
+    assert.equal(pickClientIp("203.0.113.7, 172.20.0.5, 100.64.1.1", "::1"), "203.0.113.7");
+    assert.equal(pickClientIp("203.0.113.7, notanip", "10.9.9.9"), "203.0.113.7");   // junk hops skipped
+    assert.equal(pickClientIp("2001:db8::1, fd00::1", "10.9.9.9"), "2001:db8::1");     // IPv6, private ULA skipped
+    assert.equal(pickClientIp("", "198.51.100.9"), "198.51.100.9");                  // no header: socket address
+    assert.equal(pickClientIp("10.0.0.1, 192.168.1.1", "10.9.9.9"), "10.9.9.9");      // all private: socket address
+  });
+  it("ignores X-Forwarded-For entirely unless a proxy is trusted", () => {
+    const req = { headers: { "x-forwarded-for": "203.0.113.7" }, socket: { remoteAddress: "198.51.100.9" } };
+    assert.equal(clientIp(req, false), "198.51.100.9");
+    assert.equal(clientIp(req, true), "203.0.113.7");
   });
 });

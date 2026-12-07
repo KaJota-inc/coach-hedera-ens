@@ -77,11 +77,11 @@ describe("HTTP: rate limit on payment proofs", () => {
     for (let i = 0; i < 3; i++) codes.push((await app.pay("0.0.9-1-5", { "x-forwarded-for": `10.0.0.${i}` })).status);
     assert.deepEqual(codes, [402, 402, 429]);
   });
-  it("uses the last X-Forwarded-For hop behind a trusted proxy", async () => {
+  it("uses the rightmost public X-Forwarded-For hop behind a trusted proxy", async () => {
     const app = await start({ env: { PROOFS_PER_MIN: "1", TRUST_PROXY: "1" }, mirror: stubMirror({ records: null }) });
-    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "1.1.1.1" })).status, 402);
-    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "9.9.9.9, 1.1.1.1" })).status, 429);
-    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "2.2.2.2" })).status, 402);
+    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "1.1.1.1, 10.0.0.2" })).status, 402);
+    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "9.9.9.9, 1.1.1.1, 172.20.0.5" })).status, 429, "injected left-hand hop ignored");
+    assert.equal((await app.pay("0.0.9-1-6", { "x-forwarded-for": "2.2.2.2, 10.0.0.2" })).status, 402, "another client, another bucket");
   });
 });
 
@@ -99,6 +99,13 @@ describe("HTTP: robustness and other routes", () => {
     assert.ok(["200", "400"].includes(status), status);
     await new Promise((r) => setTimeout(r, 50)); // give an unhandled rejection the chance to crash us
     assert.equal((await app.get("/healthz")).status, 200);
+  });
+  it("puts a validated X-Forwarded-Prefix in the 402 resource, and ignores an invalid one", async () => {
+    const app = await start();
+    const resource = async (prefix) => (await (await app.get("/api/coach", prefix ? { "x-forwarded-prefix": prefix } : {})).json()).accepts[0].resource;
+    assert.equal(await resource(), "/api/coach");
+    assert.equal(await resource("/coach-hedera"), "/coach-hedera/api/coach");
+    for (const bad of ["coach", "/a/b", "/x?y", "//evil.example", `/${"a".repeat(41)}`]) assert.equal(await resource(bad), "/api/coach", bad);
   });
   it("serves the landing page, a JSON index, health, 404 and 405", async () => {
     const app = await start();

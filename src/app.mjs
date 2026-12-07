@@ -15,6 +15,14 @@ import { clientIp, createRateLimiter } from "./rate-limit.mjs";
 import { createReplayStore } from "./replay-store.mjs";
 
 const LANDING = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+// Mounted under a path by a reverse proxy (kajota-hub serves Coach at /coach-hedera), the 402 `resource`
+// should carry that prefix. Validated so the header cannot inject anything; it is informational only,
+// since a payment is never bound to the resource string.
+const PREFIX = /^\/[\w-]{1,40}$/;
+const resourceOf = (req, url) => {
+  const prefix = req.headers["x-forwarded-prefix"];
+  return (PREFIX.test(prefix ?? "") ? prefix : "") + url.pathname;
+};
 
 export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log = console } = {}) {
   const store = createReplayStore(config.usedTxIdsFile, { log });
@@ -30,7 +38,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
   async function coach(req, res, url) {
     const txId = req.headers["x-payment"];
     // HEAD never redeems: a payment spent on a response with no body would be lost.
-    if (!txId || req.method === "HEAD") return send(res, 402, payments.requirements(url.pathname));
+    if (!txId || req.method === "HEAD") return send(res, 402, payments.requirements(resourceOf(req, url)));
     if (!allowProof(clientIp(req, config.trustProxy), now())) {
       return send(res, 429, { error: `too many payment proofs; limit ${config.proofsPerMinute}/min per IP`, retryable: true }, { "retry-after": "60" });
     }
@@ -41,7 +49,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
       log.error(`verification error: ${e.message}`);
       return send(res, 502, { error: "could not reach the Hedera mirror node to verify the payment; retry", retryable: true });
     }
-    if (!v.ok) return send(res, 402, { error: v.reason, code: v.code, retryable: v.retryable, ...payments.requirements(url.pathname) });
+    if (!v.ok) return send(res, 402, { error: v.reason, code: v.code, retryable: v.retryable, ...payments.requirements(resourceOf(req, url)) });
     const answer = await coachAnswer(url.searchParams.get("q"), { ...config.gemini, fetch: fetchImpl, log });
     return send(res, 200, answer, {
       "x-payment-response": JSON.stringify({ settled: true, network: NETWORK, txId: v.txId, paid: v.paid }),

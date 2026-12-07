@@ -48,7 +48,7 @@ A rejected proof returns `402` with `error`, a machine-readable `code`, `retryab
 
 ## Payment integrity
 
-Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 51 such mutants were caught by `npm test`. An independent review of the payment path found no way for one payment to buy two calls, or for anyone but the payer to redeem one. It did find two ways a payer could lose a call they had paid for: quote expiry measured at verification time instead of consensus time, and a busy mirror reported as a bad signature. Both are fixed and tested.
+Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 56 such mutants were caught by `npm test`. An independent review of the payment path found no way for one payment to buy two calls, or for anyone but the payer to redeem one. It did find two ways a payer could lose a call they had paid for: quote expiry measured at verification time instead of consensus time, and a busy mirror reported as a bad signature. Both are fixed and tested.
 
 | Attack | Defence |
 |---|---|
@@ -62,13 +62,13 @@ Each defence has a test that fails when the defence is removed: every guard in `
 | Staking reward or child record counted as payment | Net transfer on the parent record only, minus staking rewards |
 | Mis-configuration that silently accepts any amount (e.g. `PRICE_TINYBARS=abc` → `NaN`) | Config validated at boot; the server refuses to start |
 | Malformed `Host` header crashing the process | Fixed URL base and a top-level error handler |
-| Flooding the mirror node with proofs, or via the public feed, so that its rate limit stalls verification | 30 proofs per minute per IP (`X-Forwarded-For` honoured only with `TRUST_PROXY=1`); the feed makes at most one mirror request per 10 s, shared by concurrent callers and cached on failure |
+| Flooding the mirror node with proofs, or via the public feed, so that its rate limit stalls verification | 30 proofs per minute per IP. Behind proxies (`TRUST_PROXY=1`) the key is the rightmost public, well-formed `X-Forwarded-For` hop, so injected left-hand entries are ignored and clients don't share the proxy's bucket. Without a proxy the header is ignored; the feed makes at most one mirror request per 10 s, shared by concurrent callers and cached on failure |
 
 **Known limits.**
 - **Replay file loss.** If the replay file is lost (not merely restarted), payments younger than `MAX_PAYMENT_AGE_S` could be redeemed again.
 - **The proof is a bearer token until it is redeemed.** The signature covers the transaction id, not the question, so anyone who sees the header pair in transit could spend it first. The agent refuses to send proofs over plain HTTP except to localhost.
 - **Only the fee-paying account can redeem.** A payment fails closed if it comes from a threshold or key-list account, a scheduled transaction, an EVM relay, or a sponsor paying on someone else's behalf. The HBAR is then spent without a call.
-- **Unverified on Render.** Behind Render's proxy, the per-IP limit uses the last `X-Forwarded-For` hop; that this hop is the real client address has not been checked on a live deploy.
+- **Proxy chain unverified.** That the rightmost public `X-Forwarded-For` hop is the real client address behind Render and the hub's Caddy has not been checked on a live deploy. A host that runs Coach behind a proxy must set `TRUST_PROXY=1`, or every client shares one rate-limit bucket.
 - **Testnet only.** The network and mirror node are testnet.
 
 ## On-chain proof (Hedera testnet)
@@ -99,7 +99,7 @@ Requires Node 22+.
 ```bash
 npm install
 cp .env.example .env     # set HEDERA_PAYEE_ACCOUNT and NONCE_SECRET at least
-npm test                 # 61 tests, stubbed mirror node, no network
+npm test                 # 64 tests, stubbed mirror node, no network
 npm start                # http://localhost:4021
 ```
 
@@ -126,7 +126,7 @@ The agent ([`agent.mjs`](agent.mjs)) reads the 402, refuses a price above its ow
 | `NONCE_TTL_S` / `MAX_PAYMENT_AGE_S` | `600` / `1800` | Quote lifetime (pay within it), and how long after consensus a payment can be redeemed |
 | `USED_TXIDS_FILE` | `./data/used-txids.json` | Replay list |
 | `PROOFS_PER_MIN` | `30` | Payment proofs per minute per IP |
-| `TRUST_PROXY` | off | Use the last `X-Forwarded-For` hop as the client IP (behind Render) |
+| `TRUST_PROXY` | off | Behind a reverse proxy: rate-limit on the rightmost public `X-Forwarded-For` hop. A valid `X-Forwarded-Prefix` (e.g. `/coach-hedera`) is always reflected in the 402 `resource` |
 | `TEAM_ACCOUNTS` | empty | Own test accounts, tagged on the feed and excluded from earnings |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS` | off, `gemini-2.5-flash`, `8000` | Real answers; template fallback |
 | `HEDERA_MIRROR`, `PORT` | testnet mirror, `4021` | |
@@ -144,7 +144,7 @@ Any invalid value stops the server at boot with a list of every problem.
 
 ### Deploy
 
-[`render.yaml`](render.yaml) is a Render blueprint: an always-on instance, a persistent disk for the replay list, a generated `NONCE_SECRET`, and `GEMINI_API_KEY` set in the dashboard. This restructured version has not been deployed.
+Coach is hosted inside kajota-hub, which vendors a pinned copy of this repo and serves it under `/coach-hedera`. The landing page uses relative URLs so that it works under that prefix. This restructured version has not been vendored or deployed yet: `npm start` now needs `src/` alongside `server.mjs`, and the hub must set `TRUST_PROXY=1`. [`render.yaml`](render.yaml) is an unused standalone Render blueprint, with an always-on instance, a persistent disk for the replay list and a generated `NONCE_SECRET`.
 
 ## Layout
 
