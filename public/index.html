@@ -68,7 +68,7 @@
   <p class="note">Rows are <code>SUCCESS</code> transfers of at least the price into the payee with a Coach memo, from the last 100 transfers. A call counts as <b>served</b> only if this server redeemed that payment; payments from our own test agent are tagged <b>team test</b> and excluded from earnings.</p>
 
   <h2>Try it</h2>
-  <pre>curl -i "<span id="origin"></span>/api/coach?q=how%20should%20I%20price%20my%20product"   # → 402 + quote
+  <pre>curl -i "<span id="origin"></span>api/coach?q=how%20should%20I%20price%20my%20product"   # → 402 + quote
 npm run agent -- "how should I price my product?"   # pays, proves, prints the answer</pre>
 
   <footer>Built for ETHGlobal Agentic Markets (Dec 2026). The live build includes hardening and a paying agent added after the submission deadline; the submitted version is the <code>main</code> branch. <a href="https://github.com/KaJota-inc/coach-hedera-ens">Source</a></footer>
@@ -78,11 +78,11 @@ npm run agent -- "how should I price my product?"   # pays, proves, prints the a
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   const hbar = (t) => (t / 1e8).toFixed(2);
   const ago = (ts) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts))); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s/60)}m` : s < 86400 ? `${Math.floor(s/3600)}h` : `${Math.floor(s/86400)}d`; };
-  $("origin").textContent = location.origin;
+  $("origin").textContent = new URL(".", location.href).href; // works at / and under a path prefix
   let latest = null;
   async function loadFeed() {
     try {
-      const f = await (await fetch("/api/feed")).json();
+      const f = await (await fetch("api/feed")).json();
       $("earned").textContent = `${hbar(f.externalEarnedTinybar)} ℏ`;
       $("count").textContent = f.servedCalls;
       $("countlabel").textContent = f.teamTestCalls ? `paid calls served (incl. ${f.teamTestCalls} team test${f.teamTestCalls > 1 ? "s" : ""})` : "paid calls served";
@@ -97,7 +97,7 @@ npm run agent -- "how should I price my product?"   # pays, proves, prints the a
   }
   function tick() { $("last").textContent = latest ? ago(latest) : "—"; }
   async function loadQuote() {
-    try { const r = await fetch("/api/coach?q=demo"); $("quote").textContent = `HTTP ${r.status} ${r.statusText || "Payment Required"}\n` + JSON.stringify(await r.json(), null, 2); }
+    try { const r = await fetch("api/coach?q=demo"); $("quote").textContent = `HTTP ${r.status} ${r.statusText || "Payment Required"}\n` + JSON.stringify(await r.json(), null, 2); }
     catch { $("quote").textContent = "Could not reach /api/coach."; }
   }
   loadFeed(); loadQuote();

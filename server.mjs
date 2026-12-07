@@ -244,8 +244,16 @@ export function allowProof(ip, now = nowSec()) {
   if (!e || e.window !== window) { proofHits.set(ip, { window, n: 1 }); return true; }
   return ++e.n <= PROOFS_PER_MIN;
 }
-// Behind Render's proxy the last X-Forwarded-For hop is the address the proxy saw; earlier hops are client-supplied.
-const clientIp = (req) => (req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean).pop() || req.socket.remoteAddress;
+// Client IP for rate limiting: the RIGHTMOST public address in X-Forwarded-For. Proxies append, so
+// entries a client injects sit to the left of the one Render records; private hops to the right of it
+// are our own proxies (Render's internal hop, the hub's Caddy). Taking the last hop blindly would make
+// every client behind the hub share one bucket.
+const PRIVATE_IP = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:|::ffff:(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.))/i;
+export function clientIp(xff, remote) {
+  const hops = String(xff || "").split(",").map((s) => s.trim()).filter(Boolean);
+  for (let i = hops.length - 1; i >= 0; i--) if (!PRIVATE_IP.test(hops[i])) return hops[i];
+  return remote;
+}
 
 export const server = http.createServer((req, res) => {
   // An async handler's rejection is unhandled and kills the process (one bad request = outage), so catch everything.
@@ -258,6 +266,7 @@ export const server = http.createServer((req, res) => {
 async function handle(req, res) {
   // Fixed base: the Host header is client-controlled and an invalid one made `new URL` throw.
   const url = new URL(req.url, "http://localhost");
+  const prefix = /^\/[\w-]{1,40}$/.test(req.headers["x-forwarded-prefix"] || "") ? req.headers["x-forwarded-prefix"] : "";
   if (url.pathname === "/") {
     if ((req.headers.accept || "").includes("text/html")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -272,11 +281,11 @@ async function handle(req, res) {
   if (url.pathname === "/healthz") return send(res, 200, { ok: true });
   if (url.pathname === "/api/coach") {
     const txId = req.headers["x-payment"];
-    if (!txId) return send(res, 402, paymentRequirements(url.pathname));
-    if (!allowProof(clientIp(req))) return send(res, 429, { error: `too many payment proofs; limit ${PROOFS_PER_MIN}/min per IP` }, { "retry-after": "60" });
+    if (!txId) return send(res, 402, paymentRequirements(prefix + url.pathname));
+    if (!allowProof(clientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress))) return send(res, 429, { error: `too many payment proofs; limit ${PROOFS_PER_MIN}/min per IP` }, { "retry-after": "60" });
     try {
       const v = await verifyPayment({ txId, signature: req.headers["x-payment-signature"] });
-      if (!v.ok) return send(res, 402, { error: v.reason, ...paymentRequirements(url.pathname) });
+      if (!v.ok) return send(res, 402, { error: v.reason, ...paymentRequirements(prefix + url.pathname) });
       return send(res, 200, await coachAnswer(url.searchParams.get("q")),
         { "x-payment-response": JSON.stringify({ settled: true, network: NETWORK, txId: v.txId, paid: v.paid }) });
     } catch (e) {

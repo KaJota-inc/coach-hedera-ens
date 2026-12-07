@@ -220,5 +220,13 @@ await check("a non-numeric price refuses to boot instead of accepting any amount
   process.env.PRICE_TINYBARS = "100";
 });
 
+await check("rate-limit key is the rightmost public X-Forwarded-For hop", () => {
+  // behind Render + the hub's Caddy: client-injected, then what Render saw, then private proxy hops
+  assert.equal(S.clientIp("6.6.6.6, 203.0.113.7, 10.1.2.3", "127.0.0.1"), "203.0.113.7");
+  assert.equal(S.clientIp("203.0.113.7, 172.20.0.5, 100.64.1.1", "::1"), "203.0.113.7");
+  assert.equal(S.clientIp("", "198.51.100.9"), "198.51.100.9");               // no proxy: socket address
+  assert.equal(S.clientIp("10.0.0.1, 192.168.1.1", "10.9.9.9"), "10.9.9.9");   // all private: socket address
+});
+
 rmSync(dir, { recursive: true, force: true });
 console.log(`all ${passed} checks passed`);
