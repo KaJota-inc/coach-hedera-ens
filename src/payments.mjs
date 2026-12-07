@@ -24,33 +24,40 @@ import { normaliseTxId, payerOf } from "./txid.mjs";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
 const SIGNATURE_HEX = /^[0-9a-f]{128}$/i; // 64 bytes: ECDSA secp256k1 r||s, or Ed25519
-const NONCE = /^(\d{1,12})\.([0-9a-f]{16})\.([0-9a-f]{16})$/;
+const NONCE = /^(\d{1,12})\.([1-9]\d{0,14})\.([0-9a-f]{16})\.([0-9a-f]{16})$/;
 const CLAIM_HEX = /^[0-9a-f]{32}$/i;
 const CLOCK_SKEW_S = 60;
 
 const reject = (code, reason, retryable = false) => ({ ok: false, code, reason, retryable });
 
-// Stateless quote nonce "<issuedAt>.<salt16>.<hmac16>": anyone can read it, only this server can mint it.
-// The random salt makes every quote unique. Without it, everyone quoted in the same second would share a
-// nonce, and so a claim token: someone fetching a quote every second could redeem any wallet payment.
+// Stateless quote nonce "<issuedAt>.<priceTinybar>.<salt16>.<hmac16>": anyone can read it, only this server can
+// mint it. The price is bound in because it adapts to Coach's input costs: a quote is honoured at the price it was
+// issued at, never at whatever the price is when the payment arrives. The random salt makes every quote unique.
+// Without it, everyone quoted in the same second would share a nonce, and so a claim token: someone fetching a
+// quote every second could redeem any wallet payment.
 export function createNonces({ secret, payee, ttlS, random = () => randomBytes(8).toString("hex") }) {
-  const mac = (issuedAt, salt) => createHmac("sha256", secret).update(`${payee}:${issuedAt}:${salt}`).digest("hex").slice(0, 16);
+  const mac = (issuedAt, price, salt) => createHmac("sha256", secret).update(`${payee}:${issuedAt}:${price}:${salt}`).digest("hex").slice(0, 16);
   // Domain-separated from the nonce MAC, and never written on-chain: knowing a memo does not give its claim token.
   const claimFor = (nonce) => createHmac("sha256", secret).update(`claim:${payee}:${nonce}`).digest("hex").slice(0, 32);
   return {
-    issue: (now) => { const salt = random(); return `${now}.${salt}.${mac(now, salt)}`; },
+    issue: (now, price) => {
+      if (!Number.isSafeInteger(price) || price < 1) throw new Error(`cannot quote price ${price}`);
+      const salt = random();
+      return `${now}.${price}.${salt}.${mac(now, price, salt)}`;
+    },
     claimFor,
     claimMatches: (nonce, claim) => CLAIM_HEX.test(claim) && timingSafeEqual(Buffer.from(claimFor(nonce)), Buffer.from(claim.toLowerCase())),
-    // Returns an error string, or null if a payment that reached consensus at `paidAt` (seconds) falls
-    // inside the quote's window. NaN fails closed.
+    // { price } if a payment that reached consensus at `paidAt` (seconds) falls inside the quote's window,
+    // else { error }. NaN fails closed.
     check(nonce, paidAt) {
       const m = NONCE.exec(nonce);
-      if (!m) return "invalid nonce in memo";
-      if (!timingSafeEqual(Buffer.from(mac(Number(m[1]), m[2])), Buffer.from(m[3]))) return "invalid nonce in memo (not issued by this server)";
-      const issuedAt = Number(m[1]);
-      if (!(paidAt <= issuedAt + ttlS)) return `paid ${paidAt - issuedAt - ttlS}s after the quote expired; request a new quote`;
-      if (!(paidAt >= issuedAt - CLOCK_SKEW_S)) return "paid before the quote was issued";
-      return null;
+      if (!m) return { error: "invalid nonce in memo" };
+      const [, issued, price, salt, tag] = m;
+      if (!timingSafeEqual(Buffer.from(mac(issued, price, salt)), Buffer.from(tag))) return { error: "invalid nonce in memo (not issued by this server)" };
+      const issuedAt = Number(issued);
+      if (!(paidAt <= issuedAt + ttlS)) return { error: `paid ${paidAt - issuedAt - ttlS}s after the quote expired; request a new quote` };
+      if (!(paidAt >= issuedAt - CLOCK_SKEW_S)) return { error: "paid before the quote was issued" };
+      return { price: Number(price) };
     },
   };
 }
@@ -59,16 +66,18 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
   const { payee, priceTinybar, mirrorUrl, nonceTtlS, maxPaymentAgeS } = config;
   const nonces = createNonces({ secret: config.nonceSecret, payee, ttlS: nonceTtlS });
 
-  function requirements(resource) {
+  // `quote` is the adaptive price (see pricing.mjs); it never goes below the configured floor price.
+  function requirements(resource, { quote = priceTinybar } = {}) {
     const t = now();
-    const nonce = nonces.issue(t);
+    const price = Math.max(priceTinybar, quote);
+    const nonce = nonces.issue(t, price);
     return {
       x402Version: 1,
       accepts: [{
         scheme: "hedera-transfer",
         network: NETWORK,
         asset: "HBAR",
-        maxAmountRequired: String(priceTinybar),
+        maxAmountRequired: String(price),
         unit: "tinybar",
         payTo: payee,
         resource,
@@ -184,13 +193,14 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
 
     const nonce = memoNonce(tx);
     if (nonce === null) return reject("bad_memo", `memo does not carry a Coach quote nonce (expected "${MEMO_PREFIX}<nonce>")`);
-    const nonceErr = nonces.check(nonce, paidAt);
-    if (nonceErr) return reject("bad_nonce", nonceErr);
+    const quoted = nonces.check(nonce, paidAt);
+    if (quoted.error) return reject("bad_nonce", quoted.error);
 
+    const need = Math.max(priceTinybar, quoted.price); // the quoted price, and never below the floor
     const paid = netTinybarTo(payee, tx);
-    if (!(paid >= priceTinybar)) return reject("underpaid", `paid ${paid} tinybar to ${payee}, need ${priceTinybar}`);
+    if (!(paid >= need)) return reject("underpaid", `paid ${paid} tinybar to ${payee}, need ${need}`);
 
-    return { ok: true, txId, paid, payer: payerOf(txId), consensusTimestamp: tx.consensus_timestamp };
+    return { ok: true, txId, paid, price: need, payer: payerOf(txId), consensusTimestamp: tx.consensus_timestamp };
   }
 
   return { requirements, verify };

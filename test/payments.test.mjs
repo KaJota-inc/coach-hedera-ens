@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { PrivateKey } from "@hashgraph/sdk";
-import { createPayments, netTinybarTo } from "../src/payments.mjs";
+import { createNonces, createPayments, netTinybarTo } from "../src/payments.mjs";
 import { createReplayStore } from "../src/replay-store.mjs";
 import {
-  NOW, PAYEE, PRICE, memoB64, nonceAt, otherKey, payerKey, proof, quietLog, sign, stubMirror, testConfig, tmpFile, txRecord,
+  NOW, PAYEE, PRICE, SECRET, memoB64, nonceAt, otherKey, payerKey, proof, quietLog, sign, stubMirror, testConfig, tmpFile, txRecord,
 } from "./helpers.mjs";
 
 // A fresh verifier with its own replay file. `at` is the verifier's clock.
@@ -28,7 +28,7 @@ describe("402 payment terms", () => {
     assert.equal(a.asset, "HBAR");
     assert.equal(a.payTo, PAYEE);
     assert.equal(a.maxAmountRequired, String(PRICE));
-    assert.match(a.extra.memo, /^coach-x402:\d+\.[0-9a-f]{16}\.[0-9a-f]{16}$/);
+    assert.match(a.extra.memo, /^coach-x402:\d+\.100\.[0-9a-f]{16}\.[0-9a-f]{16}$/);
     assert.equal(a.extra.memo, `coach-x402:${a.extra.nonce}`);
     assert.equal(a.extra.expiresAt, NOW + 10 + 600);
   });
@@ -195,7 +195,7 @@ describe("guard: the payment is bound to a quote from this server (memo nonce)",
     assert.equal((await verifier().verify(proof("0.0.9-1-23"), stubMirror({ records: [txRecord({ memo: null })] }))).code, "bad_memo");
   });
   it("rejects a forged nonce, a nonce from another secret, and a nonce for another payee", async () => {
-    for (const [i, nonce] of [`${NOW}.0123456789abcdef.0123456789abcdef`, `${NOW}.0123456789abcdef`, nonceAt(NOW, { secret: "another-secret-0123" }), nonceAt(NOW, { payee: "0.0.6006" })].entries()) {
+    for (const [i, nonce] of [`${NOW}.100.0123456789abcdef.0123456789abcdef`, `${NOW}.0123456789abcdef.0123456789abcdef`, nonceAt(NOW, { secret: "another-secret-0123" }), nonceAt(NOW, { payee: "0.0.6006" })].entries()) {
       assert.equal((await verifier().verify(proof(`0.0.9-1-6${i}`), withMemo(`coach-x402:${nonce}`))).code, "bad_nonce", nonce);
     }
   });
@@ -242,5 +242,30 @@ describe("guard: the payee received at least the price", () => {
   it("counts the payee's net movement, not just its credits", () => {
     const tx = { transfers: [{ account: PAYEE, amount: 150 }, { account: PAYEE, amount: -80, is_approval: true }] };
     assert.equal(netTinybarTo(PAYEE, tx), 70);
+  });
+});
+
+describe("guard: a quote is honoured at the price it was issued at (adaptive pricing)", () => {
+  const paying = (memo, amount) => stubMirror({ records: [txRecord({ memo: memoB64(memo), amount })] });
+  it("a raised quote must be paid in full; the floor price no longer suffices", async () => {
+    const v = verifier();
+    const memo = v.requirements("/api/coach", { quote: 3 * PRICE }).accepts[0].extra.memo;
+    assert.equal(v.requirements("/api/coach", { quote: 3 * PRICE }).accepts[0].maxAmountRequired, String(3 * PRICE));
+    const short = await v.verify(proof("0.0.9-1-200"), paying(memo, 3 * PRICE - 1));
+    assert.equal(short.code, "underpaid");
+    const r = await v.verify(proof("0.0.9-1-201"), paying(memo, 3 * PRICE));
+    assert.deepEqual([r.ok, r.price], [true, 3 * PRICE]);
+  });
+  it("rejects a memo whose price was edited down, and never quotes below the floor", async () => {
+    const v = verifier();
+    const memo = v.requirements("/api/coach", { quote: 3 * PRICE }).accepts[0].extra.memo;
+    const edited = memo.replace(`.${3 * PRICE}.`, `.${PRICE}.`);
+    assert.notEqual(edited, memo);
+    assert.equal((await v.verify(proof("0.0.9-1-202"), paying(edited, PRICE))).code, "bad_nonce");
+    assert.equal(v.requirements("/api/coach", { quote: 1 }).accepts[0].maxAmountRequired, String(PRICE));
+  });
+  it("refuses to mint a nonce for a zero, fractional or unsafe price", () => {
+    const n = createNonces({ secret: SECRET, payee: PAYEE, ttlS: 600 });
+    for (const bad of [0, -1, 1.5, NaN, 2 ** 53]) assert.throws(() => n.issue(NOW, bad), /cannot quote/);
   });
 });

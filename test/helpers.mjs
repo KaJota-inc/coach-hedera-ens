@@ -23,7 +23,7 @@ export function testConfig(env = {}) {
 
 export const payerKey = PrivateKey.generateECDSA();
 export const otherKey = PrivateKey.generateECDSA();
-export const nonceAt = (t = NOW, { secret = SECRET, payee = PAYEE } = {}) => createNonces({ secret, payee, ttlS: 600 }).issue(t);
+export const nonceAt = (t = NOW, { secret = SECRET, payee = PAYEE, price = PRICE } = {}) => createNonces({ secret, payee, ttlS: 600 }).issue(t, price);
 export const memoB64 = (text = `coach-x402:${nonceAt()}`) => Buffer.from(text).toString("base64");
 
 export const sign = (txId, key = payerKey) => Buffer.from(key.sign(Buffer.from(normaliseTxId(txId)))).toString("hex");
