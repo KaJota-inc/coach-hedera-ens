@@ -1,0 +1,53 @@
+// The paid product (Gemini with a template fallback) and the public earnings feed.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { coachAnswer } from "../src/coach.mjs";
+import { summariseFeed } from "../src/feed.mjs";
+import { PAYEE, PRICE, quietLog } from "./helpers.mjs";
+
+describe("coach answer", () => {
+  const opts = { model: "gemini-2.5-flash", timeoutMs: 1000, log: quietLog };
+  it("uses the template when no Gemini key is configured", async () => {
+    const a = await coachAnswer("price my soap?", { ...opts, apiKey: null });
+    assert.equal(a.source, "template");
+    assert.match(a.answer, /price my soap/);
+  });
+  it("uses Gemini when it answers, and falls back to the template when it fails", async () => {
+    const good = async (url, init) => {
+      assert.match(url, /gemini-2\.5-flash:generateContent$/);
+      assert.equal(init.headers["x-goog-api-key"], "test-key");
+      return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "Raise prices 5%." }] } }] }) };
+    };
+    assert.deepEqual(await coachAnswer("q", { ...opts, apiKey: "test-key", fetch: good }), { answer: "Raise prices 5%.", source: "gemini-2.5-flash" });
+    for (const bad of [async () => ({ ok: false, status: 429 }), async () => ({ ok: true, json: async () => ({}) }), async () => { throw new Error("timeout"); }]) {
+      assert.equal((await coachAnswer("q", { ...opts, apiKey: "test-key", fetch: bad })).source, "template");
+    }
+  });
+  it("caps the question at 500 characters and defaults an empty one", async () => {
+    assert.ok((await coachAnswer("x".repeat(2000), { ...opts, apiKey: null })).answer.length < 700);
+    assert.match((await coachAnswer("   ", { ...opts, apiKey: null })).answer, /grow my small shop/);
+  });
+});
+
+describe("earnings feed", () => {
+  it("counts only redeemed full-price payments, and separates team tests from outside earnings", () => {
+    const t = (id, { result = "SUCCESS", memo = "coach-x402:1.ab", amount = PRICE, account = PAYEE } = {}) => ({
+      result, transaction_id: id, consensus_timestamp: "1.1", memo_base64: Buffer.from(memo).toString("base64"), transfers: [{ account, amount }],
+    });
+    const redeemed = new Set(["0.0.21-1-1", "0.0.11768477-1-2"]);
+    const spam = Array.from({ length: 50 }, (_, i) => t(`0.0.66-1-${i}`, { memo: "coach-x402 lol", amount: 1 }));
+    const f = summariseFeed([
+      t("0.0.21-1-1"),                                   // outside agent, served: counts
+      t("0.0.11768477-1-2"),                             // team test, served: shown, not earned
+      t("0.0.22-1-3"),                                   // paid in full but never redeemed here: shown, not counted
+      t("0.0.23-1-4", { result: "INSUFFICIENT_PAYER_BALANCE" }),
+      t("0.0.24-1-5", { memo: "faucet", amount: 500 }),
+      t("0.0.25-1-6", { account: "0.0.7" }),
+      ...spam,
+    ], { payee: PAYEE, priceTinybar: PRICE, isRedeemed: (id) => redeemed.has(id), teamAccounts: ["0.0.11768477"] });
+    assert.deepEqual([f.servedCalls, f.teamTestCalls, f.externalCalls, f.externalEarnedTinybar], [2, 1, 1, PRICE]);
+    assert.deepEqual(f.payments.map((p) => [p.txId, p.served, p.team]),
+      [["0.0.21-1-1", true, false], ["0.0.11768477-1-2", true, true], ["0.0.22-1-3", false, false]]);
+    assert.equal(f.payments[0].hashscan, "https://hashscan.io/testnet/transaction/1.1");
+  });
+});
