@@ -87,9 +87,11 @@ async function payerSignatureValid(payerAccount, txId, signatureHex, fetchImpl) 
   if (!res.ok) return `could not fetch payer key (${res.status})`;
   const { key } = await res.json();
   let pub;
-  if (key?._type === "ECDSA_SECP256K1") pub = PublicKey.fromStringECDSA(key.key);
-  else if (key?._type === "ED25519") pub = PublicKey.fromStringED25519(key.key);
-  else return `unsupported payer key type ${key?._type}`;
+  try {
+    if (key?._type === "ECDSA_SECP256K1") pub = PublicKey.fromStringECDSA(key.key);
+    else if (key?._type === "ED25519") pub = PublicKey.fromStringED25519(key.key);
+    else return `unsupported payer key type ${key?._type}`;
+  } catch { return "payer key from mirror node could not be parsed"; }
   try {
     return pub.verify(Buffer.from(txId), Buffer.from(signatureHex, "hex")) ? null : "payer signature does not match";
   } catch { return "payer signature is malformed"; }
@@ -205,6 +207,19 @@ function send(res, status, body, headers = {}) {
   res.end(JSON.stringify(body, null, 2));
 }
 
+// ---- per-IP limit on payment proofs: each one costs mirror-node lookups ----
+const PROOFS_PER_MIN = Number(process.env.PROOFS_PER_MIN || 30); // the agent needs at most ~15/min while waiting on the mirror
+const proofHits = new Map(); // ip -> { window, n }
+export function allowProof(ip, now = nowSec()) {
+  const window = Math.floor(now / 60);
+  if (proofHits.size > 10_000) for (const [k, v] of proofHits) if (v.window !== window) proofHits.delete(k);
+  const e = proofHits.get(ip);
+  if (!e || e.window !== window) { proofHits.set(ip, { window, n: 1 }); return true; }
+  return ++e.n <= PROOFS_PER_MIN;
+}
+// Behind Render's proxy the last X-Forwarded-For hop is the address the proxy saw; earlier hops are client-supplied.
+const clientIp = (req) => (req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean).pop() || req.socket.remoteAddress;
+
 export const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname === "/") {
@@ -222,6 +237,7 @@ export const server = http.createServer(async (req, res) => {
   if (url.pathname === "/api/coach") {
     const txId = req.headers["x-payment"];
     if (!txId) return send(res, 402, paymentRequirements(url.pathname));
+    if (!allowProof(clientIp(req))) return send(res, 429, { error: `too many payment proofs; limit ${PROOFS_PER_MIN}/min per IP` }, { "retry-after": "60" });
     try {
       const v = await verifyPayment({ txId, signature: req.headers["x-payment-signature"] });
       if (!v.ok) return send(res, 402, { error: v.reason, ...paymentRequirements(url.pathname) });

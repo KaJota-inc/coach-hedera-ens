@@ -151,6 +151,18 @@ await check("feed counts only SUCCESS Coach payments into the payee", () => {
   assert.equal(f.count, 1);
   assert.equal(f.totalTinybar, 100);
 });
+await check("payment proofs are rate-limited per IP per minute", () => {
+  const ok = Array.from({ length: 31 }, () => S.allowProof("1.2.3.4", NOW));
+  assert.equal(ok.filter(Boolean).length, 30);
+  assert.equal(S.allowProof("5.6.7.8", NOW), true);          // other IPs unaffected
+  assert.equal(S.allowProof("1.2.3.4", NOW + 60), true);     // next minute resets
+});
+await check("an unparseable payer key from the mirror is a clean rejection", async () => {
+  const garbled = async (url) => url.includes("/accounts/")
+    ? { status: 200, ok: true, json: async () => ({ key: { _type: "ECDSA_SECP256K1", key: "zz-not-hex" } }) }
+    : { status: 200, ok: true, json: async () => txBody() };
+  assert.match((await verify(proof("0.0.9-1-40"), garbled)).reason, /could not be parsed/);
+});
 
 rmSync(dir, { recursive: true, force: true });
 console.log(`all ${passed} checks passed`);
