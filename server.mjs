@@ -2,6 +2,7 @@
 // Payment proof is a Hedera transaction id, verified against the public Hedera mirror node.
 // The server holds no Hedera keys; it uses the SDK only to verify the payer's signature.
 import http from "node:http";
+import { isIP } from "node:net";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -251,7 +252,7 @@ export function allowProof(ip, now = nowSec()) {
 const PRIVATE_IP = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:|::ffff:(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.))/i;
 export function clientIp(xff, remote) {
   const hops = String(xff || "").split(",").map((s) => s.trim()).filter(Boolean);
-  for (let i = hops.length - 1; i >= 0; i--) if (!PRIVATE_IP.test(hops[i])) return hops[i];
+  for (let i = hops.length - 1; i >= 0; i--) if (isIP(hops[i]) && !PRIVATE_IP.test(hops[i])) return hops[i]; // junk tokens are skipped
   return remote;
 }
 
