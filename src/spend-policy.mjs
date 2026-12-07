@@ -10,13 +10,17 @@
 //
 // Modes: "active" buys inputs; "frugal" stops buying and answers from the free fallback; "shutdown" stops
 // quoting entirely (PAUSED=1, or the balance is below the hard floor needed to keep its own ledger honest).
-import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { basename, dirname } from "node:path";
 
 const HBAR_ASSET = "0.0.0";
 const BALANCE_LAG_MS = 60_000; // the mirror node shows a settled purchase in the balance only after a few seconds
 const RECENT = 50;
 const SAVE_RETRY_MS = 5_000; // while the disk cannot be written, retry at most this often
+const LOCK_STALE_MS = 120_000; // a lock not refreshed for this long belongs to a dead instance
+const LOCK_BEAT_MS = 30_000;
 
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -28,11 +32,18 @@ export function createSpendPolicy({
   let unsaved = false; // the last write of the state failed: a restart would forget today's spend, so stop buying
   let lastAttempt = -Infinity;
   let state = load();
+  recoverPending();
   persist(); // a write probe at boot: if the disk cannot be written, Coach starts with buying off
   let inFlight = 0;
+  let nextTicket = 0;
+  // One instance per state file: each keeps its spend in memory, so two writers would each get a full budget.
+  const lockFile = stateFile ? `${stateFile}.lock` : null;
+  const lockToken = `${hostname()}:${process.pid}:${randomUUID()}`;
+  let lockHeld = false, lastBeat = -Infinity;
+  acquireLock();
   const settledRecently = []; // [{ at, amount }]
 
-  function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null }; }
+  function fresh() { return { day: dayOf(now()), spentTinybar: 0, purchases: [], lastInputCostTinybar: null, pending: [] }; }
   // Missing file: a fresh day. A file that exists but cannot be trusted fails CLOSED: today counts as fully
   // spent (frugal until the next UTC day), never as zero, which would hand out a second daily budget.
   function load() {
@@ -42,15 +53,20 @@ export function createSpendPolicy({
     try {
       const s = JSON.parse(raw);
       const ok = typeof s?.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.day) && Number.isSafeInteger(s.spentTinybar) && s.spentTinybar >= 0 &&
-        Array.isArray(s.purchases) && (s.lastInputCostTinybar === null || (Number.isSafeInteger(s.lastInputCostTinybar) && s.lastInputCostTinybar > 0));
-      return ok ? s : corrupt("invalid fields");
+        Array.isArray(s.purchases) && (s.lastInputCostTinybar === null || (Number.isSafeInteger(s.lastInputCostTinybar) && s.lastInputCostTinybar > 0)) &&
+        (s.pending === undefined || (Array.isArray(s.pending) && s.pending.every((x) => Number.isSafeInteger(x?.amount) && x.amount > 0)));
+      return ok ? { ...s, pending: s.pending ?? [] } : corrupt("invalid fields");
     } catch (e) { return corrupt(e.message); }
   }
   function corrupt(why) {
     log.error(`spend state ${stateFile} unreadable (${why}): treating today as fully spent`);
     // Copy, never move: the untrusted file must stay in place until persist() atomically replaces it, or a
     // failed write (full disk, crash) would leave no file, and the next boot would read that as a fresh day.
-    try { copyFileSync(stateFile, `${stateFile}.corrupt-${now()}`); } catch { /* unreadable: nothing to keep */ }
+    // Only the first copy is kept, so a crash loop cannot fill the disk with copies.
+    try {
+      const prefix = `${basename(stateFile)}.corrupt-`;
+      if (!readdirSync(dirname(stateFile)).some((f) => f.startsWith(prefix))) copyFileSync(stateFile, `${stateFile}.corrupt-${now()}`);
+    } catch { /* unreadable: nothing to keep */ }
     return { ...fresh(), spentTinybar: dailyCapTinybar };
   }
   function persist() {
@@ -73,9 +89,57 @@ export function createSpendPolicy({
     lastAttempt = now();
     persist();
   }
+  // Forward only: a clock that steps back across midnight must not hand out a fresh day's budget, so a state
+  // dated after the clock is kept (fail closed) until the clock catches up. Open reservations carry over.
   function roll() {
     const d = dayOf(now());
-    if (state.day !== d) { state = { ...fresh(), lastInputCostTinybar: state.lastInputCostTinybar }; persist(); }
+    if (d > state.day) { state = { ...fresh(), lastInputCostTinybar: state.lastInputCostTinybar, pending: state.pending }; persist(); }
+  }
+  // Reservations left by an instance that died mid-purchase: the transfer may have been signed, so they count
+  // as spent today ("unknown"), never as nothing.
+  function recoverPending() {
+    if (!state.pending.length) return;
+    roll();
+    const left = state.pending;
+    state.spentTinybar += left.reduce((x, p) => x + p.amount, 0);
+    state.purchases = [...state.purchases, ...left.map((p) => ({ at: p.at ?? null, payTo: p.payTo ?? null, amount: p.amount, txId: null, status: "unknown", note: "in flight at restart" }))].slice(-RECENT);
+    state.pending = [];
+    log.error(`spend state: ${left.length} purchase(s) were in flight at restart; counted as spent`);
+  }
+
+  // The lock file holds { token, at }. Another instance's lock refreshed within LOCK_STALE_MS (or dated after
+  // the clock) is live: this instance does not buy. A stale one is taken over; a graceful exit releases it.
+  function readLock() { try { return JSON.parse(readFileSync(lockFile, "utf8")); } catch { return null; } }
+  function writeLock() {
+    writeFileSync(`${lockFile}.${process.pid}.tmp`, JSON.stringify({ token: lockToken, at: now() }));
+    renameSync(`${lockFile}.${process.pid}.tmp`, lockFile);
+    lastBeat = now();
+  }
+  function acquireLock() {
+    if (!lockFile) return (lockHeld = true);
+    try {
+      mkdirSync(dirname(lockFile), { recursive: true });
+      try { writeFileSync(lockFile, JSON.stringify({ token: lockToken, at: now() }), { flag: "wx" }); lastBeat = now(); return (lockHeld = true); }
+      catch (e) { if (e.code !== "EEXIST") throw e; }
+      const held = readLock();
+      if (held?.token !== lockToken && typeof held?.at === "number" && now() - held.at < LOCK_STALE_MS) {
+        if (lockHeld) log.error("spend state lock taken by another instance: buying stops");
+        return (lockHeld = false);
+      }
+      writeLock();
+      return (lockHeld = true);
+    } catch (e) { log.error(`spend state lock unavailable: ${e.message}`); return (lockHeld = false); }
+  }
+  // Still ours? (Read on every purchase: two instances that both took over a stale lock settle it here.)
+  function checkLock({ beat }) {
+    if (!lockFile) return true;
+    if (!lockHeld || readLock()?.token !== lockToken) return acquireLock();
+    if (beat && (now() - lastBeat >= LOCK_BEAT_MS || now() < lastBeat)) { try { writeLock(); } catch { return (lockHeld = false); } }
+    return true;
+  }
+  function release() {
+    if (lockFile && readLock()?.token === lockToken) { try { unlinkSync(lockFile); } catch { /* already gone */ } }
+    lockHeld = false;
   }
   const recentlySettled = () => {
     const cutoff = now() - BALANCE_LAG_MS;
@@ -106,6 +170,7 @@ export function createSpendPolicy({
     if (balanceTinybar < shutdownFloorTinybar) return { mode: "shutdown", reason: "balance below the hard floor" };
     retrySave(); // once the disk is writable again, buying resumes by itself
     if (unsaved) return { mode: "frugal", reason: "spend state cannot be saved" };
+    if (!checkLock({ beat: true })) return { mode: "frugal", reason: "another instance holds the spend state" };
     if (balanceTinybar - inFlight - recentlySettled() < reserveFloorTinybar + maxPerCallTinybar) return { mode: "frugal", reason: "balance near the reserve floor" };
     if (state.spentTinybar + inFlight + maxPerCallTinybar > dailyCapTinybar) return { mode: "frugal", reason: "daily spend cap reached" };
     return { mode: "active" };
@@ -125,6 +190,13 @@ export function createSpendPolicy({
     if (state.spentTinybar + inFlight + amount > dailyCapTinybar) return no("daily_cap");
     if (!Number.isFinite(balanceTinybar)) return no("balance_unknown");
     if (balanceTinybar - inFlight - recentlySettled() - amount < reserveFloorTinybar) return no("reserve_floor");
+    if (!checkLock({ beat: true })) return no("locked_by_another_instance");
+    // Write ahead: the reservation is on disk before anything is signed, so a crash mid-purchase is counted
+    // at the next boot (recoverPending). No saved reservation, no purchase.
+    const id = `${now()}-${++nextTicket}`;
+    state.pending = [...state.pending, { id, amount, payTo, at: new Date(now()).toISOString() }];
+    persist();
+    if (unsaved) { state.pending = state.pending.filter((p) => p.id !== id); return no("state_not_persisted"); }
     inFlight += amount;
     let open = true;
     return {
@@ -136,8 +208,9 @@ export function createSpendPolicy({
         if (!open) return;
         open = false;
         inFlight -= amount;
-        if (status === "not_paid") return;
         roll();
+        state.pending = state.pending.filter((p) => p.id !== id);
+        if (status === "not_paid") { persist(); return; } // if this write fails, the reservation still counts at restart
         state.spentTinybar += amount;
         state.lastInputCostTinybar = amount;
         state.purchases = [...state.purchases, { at: new Date(now()).toISOString(), payTo, amount, txId, status }].slice(-RECENT);
@@ -154,11 +227,11 @@ export function createSpendPolicy({
 
   const status = () => {
     roll();
-    return { day: state.day, spentTinybar: state.spentTinybar, dailyCapTinybar, inFlightTinybar: inFlight,
+    return { day: state.day, spentTinybar: state.spentTinybar, dailyCapTinybar, inFlightTinybar: inFlight, lockHeld,
       lastInputCostTinybar: state.lastInputCostTinybar, recentPurchases: state.purchases.slice(-5) };
   };
 
-  return { select, authorise, mode, observeQuote, status, maxPerCallTinybar, lastInputCost: () => state.lastInputCostTinybar };
+  return { select, authorise, mode, observeQuote, status, release, maxPerCallTinybar, lastInputCost: () => state.lastInputCostTinybar };
 }
 
 // Price a call so that buying its input still leaves a margin: (input + overhead) × (1 + margin), clamped to

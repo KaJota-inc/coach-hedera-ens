@@ -98,9 +98,11 @@ describe("spend policy: caps", () => {
     const stateFile = tmpFile("spend.json");
     const dir = dirname(stateFile);
     const p = policy({ stateFile });
+    const ticket = ask(p);
     chmodSync(dir, 0o555); // the rename into place now fails
     try {
-      ask(p).settle({ status: "paid" });
+      assert.equal(ask(p).reason, "state_not_persisted", "write-ahead: no saved reservation, no purchase");
+      ticket.settle({ status: "paid" });
       assert.equal(ask(p).reason, "state_not_persisted");
       assert.equal(p.mode(5 * HBAR).reason, "spend state cannot be saved");
       assert.equal(p.mode(HBAR / 4).mode, "shutdown", "below the hard floor, shutdown still wins");
@@ -119,9 +121,10 @@ describe("spend policy: caps", () => {
     const dir = dirname(stateFile);
     const errors = [];
     const p = policy({ stateFile, log: { ...quietLog, error: (m) => errors.push(m) } });
+    const ticket = ask(p);
     chmodSync(dir, 0o555);
     try {
-      ask(p).settle({ status: "paid" });
+      ticket.settle({ status: "paid" });
       for (let i = 0; i < 50; i++) { p.tick(5_000); p.mode(5 * HBAR); }
       assert.equal(errors.length, 1);
     } finally { chmodSync(dir, 0o755); }
@@ -135,18 +138,73 @@ describe("spend policy: caps", () => {
     mkdirSync(`${stateFile}.tmp`); // the write of the replacement now fails (EISDIR)
     assert.equal(policy({ stateFile }).status().spentTinybar, 20_000_000);
     assert.equal(readFileSync(stateFile, "utf8"), "{trunc", "the untrusted file stays until it is atomically replaced");
-    const second = policy({ stateFile }); // the second boot must not see a missing file, i.e. a fresh day
+    const second = policy({ stateFile, at: T0 + 1_000 }); // the second boot must not see a missing file, i.e. a fresh day
     assert.equal(second.status().spentTinybar, 20_000_000);
+    const copies = require("node:fs").readdirSync(dirname(stateFile)).filter((f) => f.startsWith("spend.json.corrupt-"));
+    assert.equal(copies.length, 1, "a crash loop keeps one copy, not one per boot");
     require("node:fs").rmdirSync(`${stateFile}.tmp`);
     second.tick(5_000);
     assert.equal(ask(second).reason, "daily_cap", "after the disk recovers, still fully spent");
+  });
+  it("write-ahead: purchases in flight when the process dies count as spent at the next boot", () => {
+    const stateFile = tmpFile("spend.json");
+    const p = policy({ stateFile });
+    ask(p); ask(p); ask(p).settle({ status: "not_paid" }); // two signed and never settled; one provably unpaid
+    const next = policy({ stateFile, at: T0 + 120_001 }); // a crash leaves the lock to go stale
+    assert.equal(next.status().spentTinybar, 12_000_000);
+    assert.equal(next.status().recentPurchases.filter((x) => x.note === "in flight at restart").length, 2);
+    assert.equal(ask(next).ok, true);
+    assert.equal(ask(next).reason, "daily_cap");
+  });
+  it("a reservation open across midnight still counts if the process then dies", () => {
+    const stateFile = tmpFile("spend.json");
+    const midnight = Date.UTC(2026, 11, 8);
+    const p = policy({ stateFile, at: midnight - 10_000 });
+    ask(p);           // signed at 23:59:50, never settled
+    p.tick(20_000);
+    p.mode(5 * HBAR); // the day rolls while it is in flight
+    assert.equal(policy({ stateFile, at: midnight + 200_000 }).status().spentTinybar, 6_000_000);
+  });
+  it("a clock that steps back across midnight gets no fresh budget, before or after a restart", () => {
+    const stateFile = tmpFile("spend.json");
+    const midnight = Date.UTC(2026, 11, 8);
+    const p = policy({ stateFile, at: midnight + 30_000 });
+    for (let i = 0; i < 3; i++) ask(p).settle({ status: "paid" });
+    p.tick(-60_000); // 23:59:30 the day before
+    assert.equal(ask(p).reason, "daily_cap");
+    p.release();
+    assert.equal(ask(policy({ stateFile, at: midnight - 30_000 })).reason, "daily_cap", "restart while the clock is behind");
+    assert.equal(ask(policy({ stateFile, at: midnight + 60_000 })).reason, "daily_cap", "restart once it catches up");
+  });
+  it("one instance per state file: a second one does not buy until the first releases or goes stale", () => {
+    const stateFile = tmpFile("spend.json");
+    const a = policy({ stateFile });
+    const b = policy({ stateFile });
+    assert.equal(ask(a).ok, true);
+    assert.equal(ask(b).reason, "locked_by_another_instance");
+    assert.equal(b.mode(5 * HBAR).reason, "another instance holds the spend state");
+    a.release();
+    assert.equal(ask(b).ok, true);
+    assert.equal(ask(a).reason, "locked_by_another_instance", "a released lock is not silently reclaimed while b is live");
+    const c = policy({ stateFile, at: T0 + 120_001 }); // b stopped refreshing: stale, taken over
+    assert.equal(ask(c).ok, true);
+    b.tick(120_001);
+    assert.equal(ask(b).reason, "locked_by_another_instance", "b notices it lost the lock before signing anything");
+  });
+  it("refreshes its lock while alive, so a live instance is never taken over", () => {
+    const stateFile = tmpFile("spend.json");
+    const a = policy({ stateFile });
+    a.tick(100_000); a.mode(5 * HBAR); // heartbeat
+    const b = policy({ stateFile, at: T0 + 150_000 }); // 150 s after a's boot, 50 s after its heartbeat
+    assert.equal(ask(b).reason, "locked_by_another_instance");
   });
   it("does not stall save retries when the clock steps back", () => {
     const stateFile = tmpFile("spend.json");
     const dir = dirname(stateFile);
     const p = policy({ stateFile });
+    const ticket = ask(p);
     chmodSync(dir, 0o555);
-    try { ask(p).settle({ status: "paid" }); p.tick(5_000); p.mode(5 * HBAR); } finally { chmodSync(dir, 0o755); }
+    try { ticket.settle({ status: "paid" }); p.tick(5_000); p.mode(5 * HBAR); } finally { chmodSync(dir, 0o755); }
     p.tick(-3_600_000); // NTP steps the clock back an hour
     assert.equal(p.mode(5 * HBAR).mode, "active");
   });

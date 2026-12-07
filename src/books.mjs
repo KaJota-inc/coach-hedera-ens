@@ -43,7 +43,8 @@ const REWARD_ACCOUNT = "0.0.800";
 function sweepTransfers(tx) {
   const list = tx.transfers ?? [];
   const rewards = tx.staking_reward_transfers ?? [];
-  if (!list.every((t) => Number.isSafeInteger(t.amount)) || list.reduce((x, t) => x + t.amount, 0) !== 0) return null;
+  // Summed exactly (BigInt): near 2^53 a float sum can round a non-zero total to 0.
+  if (!list.every((t) => Number.isSafeInteger(t.amount)) || list.reduce((x, t) => x + BigInt(t.amount), 0n) !== 0n) return null;
   if (!rewards.every((r) => Number.isSafeInteger(r.amount) && r.amount >= 0)) return null;
   const amounts = new Map();
   const add = (account, amount) => amounts.set(account, (amounts.get(account) ?? 0) + amount);

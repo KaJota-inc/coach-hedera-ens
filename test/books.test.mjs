@@ -117,6 +117,11 @@ describe("books: records the re-review found hidden", () => {
       staking_reward_transfers: [{ account: A, amount: -50 }] };
     const fractional = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_600 }, { account: A, amount: 1_599.5 }, { account: "0.0.4444", amount: 0.5 }] }); // sums to zero
     for (const tx of [missing, unbalanced, fractional]) assert.equal(summarise([tx]).costs.totalTinybar, 1_600);
+    // Exact total -1, but a float sum rounds it to 0 in this order.
+    const big = 2 ** 53;
+    const rounding = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -3 }, { account: "0.0.4444", amount: 1 },
+      { account: "0.0.5555", amount: -(big - 1) }, { account: A, amount: 2 }, { account: "0.0.11768478", amount: big - 2 }] });
+    assert.equal(summarise([rounding], { teamAccounts: [A, "0.0.11768478"] }).costs.totalTinybar, 3);
     assert.equal(summarise([badReward]).costs.totalTinybar, 1_005);
   });
   it("nets Coach's own split entries before applying the sweep rule", () => {

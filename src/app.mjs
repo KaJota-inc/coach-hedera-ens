@@ -171,7 +171,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
     }
   });
 
-  return { server, payments, store };
+  return { server, payments, store, policy };
 }
 
 // ERC-8004 registration file (registration-v1). Served by Coach itself, so the on-chain agentURI points at a
