@@ -6,7 +6,7 @@ import { retryDecision } from "../src/retry.mjs";
 
 describe("agent retry decision", () => {
   it("retries an old-style 402 for mirror lag or a concurrent redemption (no retryable flag)", () => {
-    for (const error of ["transaction not found on mirror node (yet)", "redemption in progress, retry"]) {
+    for (const error of ["transaction not found on mirror node (yet)", "redemption in progress, retry", "no transaction in mirror node response"]) {
       assert.deepEqual(retryDecision(402, { error, x402Version: 1, accepts: [] }), { retry: true, waitS: 2 }, error);
     }
   });
