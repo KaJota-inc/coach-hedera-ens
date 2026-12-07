@@ -1,21 +1,92 @@
 // Run: node test.mjs  — no network needed; the mirror node is stubbed.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PrivateKey } from "@hashgraph/sdk";
+
+const dir = mkdtempSync(join(tmpdir(), "coach-test-"));
 process.env.HEDERA_PAYEE_ACCOUNT = "0.0.5005";
 process.env.PRICE_TINYBARS = "100";
-const { normaliseTxId, verifyPayment, paymentRequirements } = await import("./server.mjs");
+process.env.NONCE_SECRET = "test-secret";
+process.env.USED_TXIDS_FILE = join(dir, "used.json");
+const load = (v) => import(`./server.mjs?v=${v}`); // fresh module instance = simulated restart
+const S = await load(1);
 
-const stub = (status, body) => async () => ({ status, ok: status < 300, json: async () => body });
-const tx = (result, amount) => ({ transactions: [{ result, consensus_timestamp: "1.2", transfers: [{ account: "0.0.5005", amount }, { account: "0.0.9", amount: -amount }] }] });
+let passed = 0;
+const check = async (name, fn) => { await fn(); passed++; console.log(`ok - ${name}`); };
 
-assert.equal(normaliseTxId("0.0.9@1733500000.123"), "0.0.9-1733500000-123");
-assert.equal(normaliseTxId("nonsense"), null);
-assert.equal(paymentRequirements("/api/coach").accepts[0].payTo, "0.0.5005");
+const NOW = 1_800_000_000; // seconds
+const payer = PrivateKey.generateECDSA();
+const otherKey = PrivateKey.generateECDSA();
+const nonce = S.issueNonce(NOW);
+const memo = (n = nonce) => Buffer.from(`coach-x402:${n}`).toString("base64");
+const txBody = ({ result = "SUCCESS", amount = 100, ts = NOW + 5, memoB64 = memo() } = {}) => ({
+  transactions: [{ result, consensus_timestamp: `${ts}.000000001`, memo_base64: memoB64,
+    transfers: [{ account: "0.0.5005", amount }, { account: "0.0.9", amount: -amount }] }],
+});
+// Stub mirror: routes /transactions/{id} and /accounts/{id}; optional delay to expose races.
+const mirror = (tx, { delay = 0, key = payer.publicKey, status = 200 } = {}) => async (url) => {
+  if (delay) await new Promise((r) => setTimeout(r, delay));
+  if (url.includes("/accounts/")) return { status: 200, ok: true, json: async () => ({ key: { _type: "ECDSA_SECP256K1", key: key.toStringRaw() } }) };
+  return { status, ok: status < 300, json: async () => tx };
+};
+const sign = (txId, k = payer) => Buffer.from(k.sign(Buffer.from(S.normaliseTxId(txId)))).toString("hex");
+const proof = (txId, k = payer) => ({ txId, signature: sign(txId, k) });
+const verify = (p, f, now = NOW + 10) => S.verifyPayment(p, f, now);
 
-assert.equal((await verifyPayment("bad")).ok, false);
-assert.equal((await verifyPayment("0.0.9-1-1", stub(404))).ok, false);
-assert.match((await verifyPayment("0.0.9-1-2", stub(200, tx("INSUFFICIENT_PAYER_BALANCE", 100)))).reason, /result/);
-assert.match((await verifyPayment("0.0.9-1-3", stub(200, tx("SUCCESS", 50)))).reason, /need 100/);
-const ok = await verifyPayment("0.0.9-1-4", stub(200, tx("SUCCESS", 100)));
-assert.equal(ok.ok, true);
-assert.match((await verifyPayment("0.0.9-1-4", stub(200, tx("SUCCESS", 100)))).reason, /already used/);
-console.log("all 9 checks passed");
+await check("normalises both tx id formats", () => {
+  assert.equal(S.normaliseTxId("0.0.9@1733500000.123"), "0.0.9-1733500000-123");
+  assert.equal(S.normaliseTxId("nonsense"), null);
+});
+await check("402 terms carry payTo and a fresh nonce + memo", () => {
+  const a = S.paymentRequirements("/api/coach", NOW).accepts[0];
+  assert.equal(a.payTo, "0.0.5005");
+  assert.match(a.extra.memo, /^coach-x402:\d+\.[0-9a-f]{16}$/);
+});
+await check("rejects a malformed tx id", async () => assert.equal((await verify({ txId: "bad", signature: "00" }, mirror(txBody()))).ok, false));
+await check("not-yet-on-mirror is retryable", async () => assert.match((await verify(proof("0.0.9-1-1"), mirror(null, { status: 404 }))).reason, /not found/));
+await check("rejects a failed transaction", async () => assert.match((await verify(proof("0.0.9-1-2"), mirror(txBody({ result: "INSUFFICIENT_PAYER_BALANCE" })))).reason, /result/));
+await check("rejects underpayment", async () => assert.match((await verify(proof("0.0.9-1-3"), mirror(txBody({ amount: 50 })))).reason, /need 100/));
+
+// (c) freshness
+await check("rejects a payment older than the freshness window", async () =>
+  assert.match((await verify(proof("0.0.9-1-20"), mirror(txBody({ ts: NOW - 3600 })), NOW + 10)).reason, /too old|expired/));
+await check("rejects an expired nonce", async () => {
+  const old = S.issueNonce(NOW - 3600);
+  assert.match((await verify(proof("0.0.9-1-21"), mirror(txBody({ memoB64: memo(old) })), NOW + 10)).reason, /expired/);
+});
+// nonce binding
+await check("rejects a payment without our nonce memo", async () =>
+  assert.match((await verify(proof("0.0.9-1-22"), mirror(txBody({ memoB64: Buffer.from("hello").toString("base64") })))).reason, /memo/));
+await check("rejects a forged nonce", async () =>
+  assert.match((await verify(proof("0.0.9-1-23"), mirror(txBody({ memoB64: memo(`${NOW}.0123456789abcdef`) })))).reason, /nonce/));
+// (d) front-running: only the payer's key can redeem
+await check("rejects a missing payer signature", async () =>
+  assert.match((await verify({ txId: "0.0.9-1-24" }, mirror(txBody()))).reason, /signature/));
+await check("rejects a signature from someone other than the payer (front-run)", async () =>
+  assert.match((await verify(proof("0.0.9-1-25", otherKey), mirror(txBody()))).reason, /signature/));
+
+await check("accepts a fresh, nonce-bound, payer-signed payment once", async () => {
+  const ok = await verify(proof("0.0.9-1-4"), mirror(txBody()));
+  assert.equal(ok.ok, true, ok.reason);
+  assert.match((await verify(proof("0.0.9-1-4"), mirror(txBody()))).reason, /already used/);
+});
+// (a) race: concurrent presentations of one tx id must yield exactly one acceptance
+await check("concurrent replay of one tx id is accepted exactly once", async () => {
+  const slow = mirror(txBody(), { delay: 50 });
+  const r = await Promise.all([1, 2, 3].map(() => verify(proof("0.0.9-1-7"), slow)));
+  assert.equal(r.filter((x) => x.ok).length, 1);
+});
+await check("a failed verification releases the reservation for a retry", async () => {
+  assert.equal((await verify(proof("0.0.9-1-8"), mirror(null, { status: 404 }))).ok, false);
+  assert.equal((await verify(proof("0.0.9-1-8"), mirror(txBody()))).ok, true);
+});
+// (b) persistence across restart
+await check("used tx ids survive a restart", async () => {
+  const S2 = await load(2);
+  assert.match((await S2.verifyPayment(proof("0.0.9-1-4"), mirror(txBody()), NOW + 10)).reason, /already used/);
+});
+
+rmSync(dir, { recursive: true, force: true });
+console.log(`all ${passed} checks passed`);

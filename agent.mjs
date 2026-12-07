@@ -1,7 +1,7 @@
 // A paying agent: asks Coach a question, receives HTTP 402, pays in HBAR on Hedera testnet,
 // then retries with the transaction id as proof and prints the answer.
 // Run: node --env-file=.env agent.mjs "how should I price my product?"
-import { Client, TransferTransaction, Hbar, HbarUnit } from "@hashgraph/sdk";
+import { Client, TransferTransaction, Hbar, HbarUnit, PrivateKey } from "@hashgraph/sdk";
 
 const { HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY } = process.env;
 const COACH_URL = process.env.COACH_URL || "http://localhost:4021";
@@ -44,7 +44,7 @@ try {
   resp = await new TransferTransaction()
     .addHbarTransfer(HEDERA_OPERATOR_ID, amount.negated())
     .addHbarTransfer(terms.payTo, amount)
-    .setTransactionMemo("coach-x402 payment")
+    .setTransactionMemo(terms.extra?.memo || "coach-x402 payment") // binds the payment to this 402 quote
     .execute(client);
   receipt = await resp.getReceipt(client);
 } catch (e) {
@@ -54,12 +54,16 @@ try {
 }
 const txId = resp.transactionId.toString();
 client.close();
+// Prove we are the payer: sign the tx id (mirror-node form) with the paying account's key.
+// The tx id is public on-chain; this signature travels only to the server, so a watcher can't redeem it first.
+const mirrorTxId = txId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+const signature = Buffer.from(PrivateKey.fromStringDer(HEDERA_OPERATOR_KEY).sign(Buffer.from(mirrorTxId))).toString("hex");
 log("3/4", `Paid: ${receipt.status} — tx ${txId}`);
 log("   ", `HashScan: https://hashscan.io/testnet/transaction/${encodeURIComponent(txId)}`);
 
 // 3. Retry with proof. The mirror node can lag a few seconds behind consensus.
 for (let attempt = 1; attempt <= 15; attempt++) {
-  const res = await fetch(url, { headers: { "X-PAYMENT": txId } });
+  const res = await fetch(url, { headers: { "X-PAYMENT": txId, "X-PAYMENT-SIGNATURE": signature } });
   const body = await res.json();
   if (res.status === 200) {
     log("4/4", `200 OK — ${body.answer}`);
