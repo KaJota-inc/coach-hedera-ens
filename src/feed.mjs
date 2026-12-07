@@ -35,17 +35,28 @@ export function summariseFeed(transactions, { payee, priceTinybar, isRedeemed, t
   };
 }
 
-export function createFeed({ config, store, fetch: fetchImpl = fetch }) {
-  let cache = { at: 0, body: null };
-  return async function feed() {
-    if (cache.body && Date.now() - cache.at < CACHE_MS) return cache.body;
+// At most one mirror request per CACHE_MS, however many clients ask: concurrent callers share the in-flight
+// fetch and failures are cached too. The public page must not be a lever for getting this server's IP
+// rate-limited by the mirror node, which would stall payment verification.
+export function createFeed({ config, store, fetch: fetchImpl = fetch, now = Date.now }) {
+  let cache = { at: -Infinity, result: null };
+  let inFlight = null;
+  async function load() {
     const res = await fetchImpl(`${config.mirrorUrl}/api/v1/transactions?account.id=${config.payee}` +
       "&transactiontype=CRYPTOTRANSFER&result=success&order=desc&limit=100");
     if (!res.ok) throw new Error(`mirror node error ${res.status}`);
-    const body = summariseFeed((await res.json()).transactions, {
+    return summariseFeed((await res.json()).transactions, {
       payee: config.payee, priceTinybar: config.priceTinybar, isRedeemed: store.isRedeemed, teamAccounts: config.teamAccounts,
     });
-    cache = { at: Date.now(), body };
-    return body;
+  }
+  return async function feed() {
+    if (now() - cache.at >= CACHE_MS) {
+      inFlight ??= load()
+        .then((body) => ({ body }), (error) => ({ error }))
+        .then((result) => { cache = { at: now(), result }; inFlight = null; return result; });
+      await inFlight;
+    }
+    if (cache.result.error) throw cache.result.error;
+    return cache.result.body;
   };
 }

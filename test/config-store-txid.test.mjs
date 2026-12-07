@@ -13,7 +13,7 @@ describe("config fails closed", () => {
 
   it("has safe defaults", () => {
     const c = load({});
-    assert.deepEqual([c.priceTinybar, c.nonceTtlS, c.maxPaymentAgeS, c.proofsPerMinute, c.trustProxy], [10_000_000, 600, 600, 30, false]);
+    assert.deepEqual([c.priceTinybar, c.nonceTtlS, c.maxPaymentAgeS, c.proofsPerMinute, c.trustProxy], [10_000_000, 600, 1800, 30, false]);
     assert.equal(c.mirrorUrl, "https://testnet.mirrornode.hedera.com");
     assert.ok(Object.isFrozen(c));
   });
@@ -21,6 +21,7 @@ describe("config fails closed", () => {
     assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: "" }), /HEDERA_PAYEE_ACCOUNT/);
     assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: "0.0.0" }), /HEDERA_PAYEE_ACCOUNT/);
     assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: "0.0.12; drop" }), /HEDERA_PAYEE_ACCOUNT/);
+    for (const system of ["0.0.98", "0.0.800", "0.0.3"]) assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: system }), /system account/, system);
   });
   it("rejects a price or window that would not be a positive integer (NaN would accept any payment)", () => {
     for (const bad of ["abc", "0", "-5", "1e3", "1.5", "99999999999999999999"]) {

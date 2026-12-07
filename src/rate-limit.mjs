@@ -3,7 +3,10 @@ export function createRateLimiter({ perMinute }) {
   const hits = new Map(); // ip -> { window, n }
   return function allow(ip, nowS) {
     const window = Math.floor(nowS / 60);
-    if (hits.size > 10_000) for (const [k, v] of hits) if (v.window !== window) hits.delete(k);
+    if (hits.size > 10_000) {
+      for (const [k, v] of hits) if (v.window !== window) hits.delete(k);
+      if (hits.size > 10_000) hits.clear(); // bounded memory even under spoofed addresses
+    }
     const e = hits.get(ip);
     if (!e || e.window !== window) { hits.set(ip, { window, n: 1 }); return true; }
     return ++e.n <= perMinute;

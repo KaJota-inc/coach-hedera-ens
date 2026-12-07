@@ -96,9 +96,17 @@ describe("guard: only the payer can redeem (front-running)", () => {
     assert.match((await verifier().verify(proof("0.0.9-1-28"), stubMirror({ keyType: "ProtobufEncoded" }))).reason, /unsupported/);
     assert.match((await verifier().verify(proof("0.0.9-1-29"), stubMirror({ key: "zz-not-hex" }))).reason, /could not be parsed/);
   });
-  it("fails closed when the payer account cannot be fetched", async () => {
-    const r = await verifier().verify(proof("0.0.9-1-30"), stubMirror({ accountStatus: 404 }));
-    assert.equal(r.code, "bad_signature");
+  it("fails closed when the payer account cannot be fetched, retryably if the mirror is busy or down", async () => {
+    const missing = await verifier().verify(proof("0.0.9-1-30"), stubMirror({ accountStatus: 404 }));
+    assert.deepEqual([missing.ok, missing.code, missing.retryable], [false, "mirror_error", false]);
+    for (const accountStatus of [429, 503]) {
+      const busy = await verifier().verify(proof("0.0.9-1-30"), stubMirror({ accountStatus }));
+      assert.deepEqual([busy.ok, busy.code, busy.retryable], [false, "mirror_error", true], String(accountStatus));
+    }
+  });
+  it("rejects a valid ECDSA signature with trailing bytes appended", async () => {
+    const r = await verifier().verify({ txId: "0.0.9-1-31", signature: sign("0.0.9-1-31") + "00".repeat(8) });
+    assert.equal(r.code, "malformed_signature");
   });
 });
 
@@ -167,12 +175,14 @@ describe("guard: the mirror record is the transaction that was signed, and it su
     const r = await verifier().verify(proof("0.0.9-1-14"), stubMirror({ records: [txRecord({ result: "INSUFFICIENT_PAYER_BALANCE" })] }));
     assert.equal(r.code, "tx_failed");
   });
-  it("judges the earliest parent record, ignoring child and scheduled records", async () => {
+  it("judges the parent record (SUCCESS if any, else the earliest), ignoring child and scheduled records", async () => {
     const child = txRecord({ nonce: 1, ts: NOW + 1 });
     const scheduled = txRecord({ scheduled: true, ts: NOW + 1 });
-    const failedFirst = [txRecord({ ts: NOW + 6 }), txRecord({ result: "INSUFFICIENT_PAYER_BALANCE", ts: NOW + 5 })];
+    const failedFirst = [txRecord({ ts: NOW + 6 }), txRecord({ result: "INVALID_PAYER_SIGNATURE", ts: NOW + 5 })];
+    const allFailed = [txRecord({ result: "DUPLICATE_TRANSACTION", ts: NOW + 6 }), txRecord({ result: "INVALID_PAYER_SIGNATURE", ts: NOW + 5 })];
     assert.equal((await verifier().verify(proof("0.0.9-1-15"), stubMirror({ records: [child, scheduled] }))).code, "not_found");
-    assert.equal((await verifier().verify(proof("0.0.9-1-16"), stubMirror({ records: failedFirst }))).code, "tx_failed");
+    assert.equal((await verifier().verify(proof("0.0.9-1-16"), stubMirror({ records: failedFirst }))).ok, true, "a failed duplicate must not shadow the success");
+    assert.match((await verifier().verify(proof("0.0.9-1-18"), stubMirror({ records: allFailed }))).reason, /INVALID_PAYER_SIGNATURE/);
     const parentUnpaid = [child, txRecord({ amount: 0 })];
     assert.equal((await verifier().verify(proof("0.0.9-1-17"), stubMirror({ records: parentUnpaid }))).code, "underpaid");
   });
@@ -192,11 +202,16 @@ describe("guard: the payment is bound to a quote from this server (memo nonce)",
   it("rejects trailing junk after a valid nonce", async () => {
     assert.equal((await verifier().verify(proof("0.0.9-1-24"), withMemo(`coach-x402:${nonceAt()}x`))).code, "bad_nonce");
   });
-  it("rejects an expired quote, and one issued in the future", async () => {
-    const expired = withMemo(`coach-x402:${nonceAt(NOW - 3600)}`);
-    assert.match((await verifier().verify(proof("0.0.9-1-32"), expired)).reason, /expired/);
+  it("rejects a payment that reached consensus after its quote expired, or before it was issued", async () => {
+    const expired = withMemo(`coach-x402:${nonceAt(NOW - 700)}`); // consensus at NOW+5: 105 s past the 600 s TTL
+    assert.match((await verifier().verify(proof("0.0.9-1-32"), expired)).reason, /after the quote expired/);
     const future = withMemo(`coach-x402:${nonceAt(NOW + 3600)}`);
-    assert.match((await verifier().verify(proof("0.0.9-1-33"), future)).reason, /future/);
+    assert.match((await verifier().verify(proof("0.0.9-1-33"), future)).reason, /before the quote was issued/);
+  });
+  it("judges the quote at consensus time: paid in time but verified after the TTL is still served", async () => {
+    const paidAtSecond595 = withMemo(`coach-x402:${nonceAt(NOW - 590)}`); // consensus at NOW+5 = issue+595 s
+    const r = await verifier({ at: NOW + 200 }).verify(proof("0.0.9-1-34"), paidAtSecond595); // now = issue+790 s
+    assert.equal(r.ok, true, r.reason);
   });
 });
 

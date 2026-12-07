@@ -9,8 +9,9 @@
 //      so a watcher cannot redeem someone else's payment first);
 //   3. the id has not been redeemed and is not being redeemed right now;
 //   4. the mirror record is that exact transaction, and its result is SUCCESS;
-//   5. its memo is "coach-x402:<nonce>" with a nonce this server issued, not yet expired;
-//   6. its consensus time is within MAX_PAYMENT_AGE_S;
+//   5. its consensus time is within MAX_PAYMENT_AGE_S of now (bounds replay if the replay file is lost);
+//   6. its memo is "coach-x402:<nonce>" with a nonce this server issued, and it reached consensus
+//      while that quote was valid (judged at consensus time, so mirror lag never expires a paid quote);
 //   7. it moved at least the price, net, into the payee account (staking rewards excluded).
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { PublicKey } from "@hashgraph/sdk";
@@ -18,7 +19,7 @@ import { MEMO_PREFIX, NETWORK } from "./config.mjs";
 import { normaliseTxId, payerOf } from "./txid.mjs";
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
-const SIGNATURE_HEX = /^(?:[0-9a-f]{2}){64,72}$/i; // ECDSA (64-byte r||s) or Ed25519 (64), some DER slack
+const SIGNATURE_HEX = /^[0-9a-f]{128}$/i; // 64 bytes: ECDSA secp256k1 r||s, or Ed25519
 const NONCE = /^(\d{1,12})\.([0-9a-f]{16})$/;
 const CLOCK_SKEW_S = 60;
 
@@ -29,14 +30,15 @@ export function createNonces({ secret, payee, ttlS }) {
   const mac = (issuedAt) => createHmac("sha256", secret).update(`${payee}:${issuedAt}`).digest("hex").slice(0, 16);
   return {
     issue: (now) => `${now}.${mac(now)}`,
-    // Returns an error string, or null if the nonce is valid at `now`.
-    check(nonce, now) {
+    // Returns an error string, or null if a payment that reached consensus at `paidAt` (seconds) falls
+    // inside the quote's window. NaN fails closed.
+    check(nonce, paidAt) {
       const m = NONCE.exec(nonce);
       if (!m) return "invalid nonce in memo";
       if (!timingSafeEqual(Buffer.from(mac(Number(m[1]))), Buffer.from(m[2]))) return "invalid nonce in memo (not issued by this server)";
-      const age = now - Number(m[1]);
-      if (age > ttlS) return `quote expired ${age - ttlS}s ago; request a new one`;
-      if (age < -CLOCK_SKEW_S) return "nonce issued in the future";
+      const issuedAt = Number(m[1]);
+      if (!(paidAt <= issuedAt + ttlS)) return `paid ${paidAt - issuedAt - ttlS}s after the quote expired; request a new quote`;
+      if (!(paidAt >= issuedAt - CLOCK_SKEW_S)) return "paid before the quote was issued";
       return null;
     },
   };
@@ -80,7 +82,7 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     // Authenticate BEFORE reserving: someone who cannot sign as the payer must never hold the
     // reservation, or they could block the real payer while their attempt waits on the mirror node.
     const sigErr = await checkPayerSignature(txId, signature);
-    if (sigErr) return reject("bad_signature", sigErr);
+    if (sigErr) return sigErr;
 
     if (!store.reserve(txId)) {
       return store.isRedeemed(txId)
@@ -98,20 +100,20 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
 
   async function checkPayerSignature(txId, signature) {
     const res = await fetchImpl(`${mirrorUrl}/api/v1/accounts/${payerOf(txId)}?transactions=false`);
-    if (!res.ok) return `could not fetch the payer's key (mirror node ${res.status})`;
+    if (!res.ok) return reject("mirror_error", `could not fetch the payer's key (mirror node ${res.status})`, res.status >= 500 || res.status === 429);
     const { key } = await res.json();
     let publicKey;
     try {
       if (key?._type === "ECDSA_SECP256K1") publicKey = PublicKey.fromStringECDSA(key.key);
       else if (key?._type === "ED25519") publicKey = PublicKey.fromStringED25519(key.key);
-      else return `unsupported payer key type ${key?._type}`; // threshold and key-list accounts fail closed
+      else return reject("bad_signature", `unsupported payer key type ${key?._type}`); // key lists and threshold keys fail closed
     } catch {
-      return "payer key from mirror node could not be parsed";
+      return reject("bad_signature", "payer key from mirror node could not be parsed");
     }
     try {
-      return publicKey.verify(Buffer.from(txId), Buffer.from(signature, "hex")) ? null : "payer signature does not match";
+      return publicKey.verify(Buffer.from(txId), Buffer.from(signature, "hex")) ? null : reject("bad_signature", "payer signature does not match");
     } catch {
-      return "payer signature is malformed";
+      return reject("bad_signature", "payer signature is malformed");
     }
   }
 
@@ -120,22 +122,25 @@ export function createPayments({ config, store, fetch: fetchImpl = fetch, now = 
     if (res.status === 404) return reject("not_found", "transaction not found on the mirror node yet; retry in a few seconds", true);
     if (!res.ok) return reject("mirror_error", `mirror node error ${res.status}`, res.status >= 500 || res.status === 429);
 
-    // The parent record (not a child or scheduled execution); if duplicates were recorded, the first one wins.
-    const tx = ((await res.json()).transactions ?? [])
+    // The parent record (not a child or scheduled execution). At most one record per id can succeed; a failed
+    // duplicate (e.g. a node's due-diligence failure) must not shadow it, so prefer SUCCESS, else the earliest.
+    const parents = ((await res.json()).transactions ?? [])
       .filter((r) => (r.nonce ?? 0) === 0 && !r.scheduled)
-      .sort((a, b) => compareTimestamps(a.consensus_timestamp, b.consensus_timestamp))[0];
+      .sort((a, b) => compareTimestamps(a.consensus_timestamp, b.consensus_timestamp));
+    const tx = parents.find((r) => r.result === "SUCCESS") ?? parents[0];
     if (!tx) return reject("not_found", "no transaction in the mirror node response", true);
     // Fail closed: the record must be exactly the canonical id we reserved and the payer signed.
     if (tx.transaction_id !== txId) return reject("id_mismatch", `mirror node returned transaction ${tx.transaction_id}, not ${txId}`);
     if (tx.result !== "SUCCESS") return reject("tx_failed", `transaction result ${tx.result}`);
 
+    const paidAt = Math.floor(Number(tx.consensus_timestamp));
+    const age = t - paidAt;
+    if (!(age <= maxPaymentAgeS)) return reject("too_old", `payment too old (${age}s; max ${maxPaymentAgeS}s)`); // NaN fails closed
+
     const memo = Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
     if (!memo.startsWith(MEMO_PREFIX)) return reject("bad_memo", `memo does not carry a Coach quote nonce (expected "${MEMO_PREFIX}<nonce>")`);
-    const nonceErr = nonces.check(memo.slice(MEMO_PREFIX.length), t);
+    const nonceErr = nonces.check(memo.slice(MEMO_PREFIX.length), paidAt);
     if (nonceErr) return reject("bad_nonce", nonceErr);
-
-    const age = t - Math.floor(Number(tx.consensus_timestamp));
-    if (!(age <= maxPaymentAgeS)) return reject("too_old", `payment too old (${age}s; max ${maxPaymentAgeS}s)`); // NaN fails closed
 
     const paid = netTinybarTo(payee, tx);
     if (!(paid >= priceTinybar)) return reject("underpaid", `paid ${paid} tinybar to ${payee}, need ${priceTinybar}`);

@@ -35,20 +35,20 @@ agent                                   Coach server                         Hed
    | # | Check | Rejection `code` |
    |---|---|---|
    | 1 | The id parses and is reduced to one canonical form (no leading zeros, 9-digit nanos) | `malformed_tx_id` |
-   | 2 | The signature verifies against the payer account's current key on the mirror node (ECDSA secp256k1 or Ed25519; key lists fail closed). This is checked *before* anything is reserved | `malformed_signature`, `bad_signature` |
+   | 2 | The 64-byte signature verifies against the payer account's current key on the mirror node (ECDSA secp256k1 or Ed25519; key lists fail closed). This is checked *before* anything is reserved | `malformed_signature`, `bad_signature`, `mirror_error` |
    | 3 | The id has not been redeemed and is not being redeemed right now (synchronous check-and-set) | `already_used`, `in_progress` |
-   | 4 | The mirror's parent record is exactly that transaction id, and its result is `SUCCESS` | `not_found` (retryable), `id_mismatch`, `tx_failed` |
-   | 5 | The memo carries a nonce this server issued for this payee, not expired | `bad_memo`, `bad_nonce` |
-   | 6 | Consensus time is at most `MAX_PAYMENT_AGE_S` (600 s) old | `too_old` |
+   | 4 | The mirror's parent record is exactly that transaction id, and its result is `SUCCESS` (a failed duplicate cannot shadow a successful record) | `not_found` (retryable), `id_mismatch`, `tx_failed` |
+   | 5 | Consensus time is at most `MAX_PAYMENT_AGE_S` (30 min) before now | `too_old` |
+   | 6 | The memo carries a nonce this server issued for this payee, and the payment reached consensus while that quote was valid. This is judged at consensus time, so mirror lag or retries never expire a quote that was paid in time | `bad_memo`, `bad_nonce` |
    | 7 | The payee's net HBAR gain, excluding any staking reward, is at least the price | `underpaid` |
 
 5. **Answer.** The answer comes from Gemini (`gemini-2.5-flash`) when `GEMINI_API_KEY` is set, and from a fixed template otherwise or on any Gemini error, so a paid call is always answered. The `X-PAYMENT-RESPONSE` header carries `{settled, network, txId, paid}`.
 
-A rejected proof returns `402` with `error`, a machine-readable `code`, `retryable`, and fresh terms. Mirror-node lag (`not_found`), a concurrent redemption and mirror 5xx errors are `retryable: true`, so the agent waits instead of giving up on a payment it has already made.
+A rejected proof returns `402` with `error`, a machine-readable `code`, `retryable`, and fresh terms. Mirror-node lag (`not_found`), a concurrent redemption, and mirror 429 or 5xx errors are `retryable: true`, so the agent waits instead of giving up on a payment it has already made.
 
 ## Payment integrity
 
-Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 42 such mutants were caught by `npm test`.
+Each defence has a test that fails when the defence is removed: every guard in `src/` was neutralised in turn, and all 49 such mutants were caught by `npm test`. An independent review of the payment path found no way for one payment to buy two calls, or for anyone but the payer to redeem one. It did find two ways a payer could lose a call they had paid for: quote expiry measured at verification time instead of consensus time, and a busy mirror reported as a bad signature. Both are fixed and tested.
 
 | Attack | Defence |
 |---|---|
@@ -57,13 +57,19 @@ Each defence has a test that fails when the defence is removed: every guard in `
 | Concurrent replay of one id | Synchronous reserve; of N concurrent requests exactly one succeeds |
 | Replay with `0.0.09-…`, `00.0.9-…` or `0.0.9@…` variants (the mirror resolves them all to one tx) | Ids canonicalised before any lookup or replay check |
 | Replay after a restart | Redeemed ids persisted atomically (`data/used-txids.json`; a Render disk in production) |
-| An old or unrelated transfer to the payee | HMAC quote nonce in the memo (bound to the payee, 10-minute TTL) and a consensus-age limit |
+| An old or unrelated transfer to the payee | HMAC quote nonce in the memo (bound to the payee, 10-minute TTL, checked at consensus time) and a consensus-age limit |
+| A payee set to a system account, where fees or staking rewards could look like payments | Accounts 0.0.1 to 0.0.1000 refused at boot |
 | Staking reward or child record counted as payment | Net transfer on the parent record only, minus staking rewards |
 | Mis-configuration that silently accepts any amount (e.g. `PRICE_TINYBARS=abc` → `NaN`) | Config validated at boot; the server refuses to start |
 | Malformed `Host` header crashing the process | Fixed URL base and a top-level error handler |
-| Flooding the mirror node with proofs | 30 proofs per minute per IP; `X-Forwarded-For` honoured only with `TRUST_PROXY=1` |
+| Flooding the mirror node with proofs, or via the public feed, so that its rate limit stalls verification | 30 proofs per minute per IP (`X-Forwarded-For` honoured only with `TRUST_PROXY=1`); the feed makes at most one mirror request per 10 s, shared by concurrent callers and cached on failure |
 
-**Known limits.** If the replay file is lost (not merely restarted), payments younger than 10 minutes could be redeemed again; the freshness window bounds that exposure. Accounts with threshold or key-list keys cannot redeem. This is testnet code, so the price, payee and mirror point at testnet.
+**Known limits.**
+- **Replay file loss.** If the replay file is lost (not merely restarted), payments younger than `MAX_PAYMENT_AGE_S` could be redeemed again.
+- **The proof is a bearer token until it is redeemed.** The signature covers the transaction id, not the question, so anyone who sees the header pair in transit could spend it first. The agent refuses to send proofs over plain HTTP except to localhost.
+- **Only the fee-paying account can redeem.** A payment fails closed if it comes from a threshold or key-list account, a scheduled transaction, an EVM relay, or a sponsor paying on someone else's behalf. The HBAR is then spent without a call.
+- **Unverified on Render.** Behind Render's proxy, the per-IP limit uses the last `X-Forwarded-For` hop; that this hop is the real client address has not been checked on a live deploy.
+- **Testnet only.** The network and mirror node are testnet.
 
 ## On-chain proof (Hedera testnet)
 
@@ -93,7 +99,7 @@ Requires Node 22+.
 ```bash
 npm install
 cp .env.example .env     # set HEDERA_PAYEE_ACCOUNT and NONCE_SECRET at least
-npm test                 # 58 tests, stubbed mirror node, no network
+npm test                 # 61 tests, stubbed mirror node, no network
 npm start                # http://localhost:4021
 ```
 
@@ -117,7 +123,7 @@ The agent ([`agent.mjs`](agent.mjs)) reads the 402, refuses a price above its ow
 | `HEDERA_PAYEE_ACCOUNT` | none (required) | Account Coach is paid into |
 | `NONCE_SECRET` | random per boot (warns) | HMAC key for quote nonces, at least 16 chars; set it so quotes survive restarts |
 | `PRICE_TINYBARS` | `10000000` | Price per call |
-| `NONCE_TTL_S` / `MAX_PAYMENT_AGE_S` | `600` / `600` | Quote lifetime and payment freshness window |
+| `NONCE_TTL_S` / `MAX_PAYMENT_AGE_S` | `600` / `1800` | Quote lifetime (pay within it), and how long after consensus a payment can be redeemed |
 | `USED_TXIDS_FILE` | `./data/used-txids.json` | Replay list |
 | `PROOFS_PER_MIN` | `30` | Payment proofs per minute per IP |
 | `TRUST_PROXY` | off | Use the last `X-Forwarded-For` hop as the client IP (behind Render) |
@@ -138,7 +144,7 @@ Any invalid value stops the server at boot with a list of every problem.
 
 ### Deploy
 
-[`render.yaml`](render.yaml) is a Render blueprint: an always-on instance, a persistent disk for the replay list, a generated `NONCE_SECRET`, and `GEMINI_API_KEY` set in the dashboard. It has not been deployed yet.
+[`render.yaml`](render.yaml) is a Render blueprint: an always-on instance, a persistent disk for the replay list, a generated `NONCE_SECRET`, and `GEMINI_API_KEY` set in the dashboard. This restructured version has not been deployed.
 
 ## Layout
 

@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { coachAnswer } from "../src/coach.mjs";
-import { summariseFeed } from "../src/feed.mjs";
-import { PAYEE, PRICE, quietLog } from "./helpers.mjs";
+import { createFeed, summariseFeed } from "../src/feed.mjs";
+import { PAYEE, PRICE, quietLog, testConfig } from "./helpers.mjs";
 
 describe("coach answer", () => {
   const opts = { model: "gemini-2.5-flash", timeoutMs: 1000, log: quietLog };
@@ -49,5 +49,23 @@ describe("earnings feed", () => {
     assert.deepEqual(f.payments.map((p) => [p.txId, p.served, p.team]),
       [["0.0.21-1-1", true, false], ["0.0.11768477-1-2", true, true], ["0.0.22-1-3", false, false]]);
     assert.equal(f.payments[0].hashscan, "https://hashscan.io/testnet/transaction/1.1");
+  });
+});
+
+describe("earnings feed: mirror-node load", () => {
+  it("makes one mirror request per window however many clients ask, and caches failures too", async () => {
+    let calls = 0, fail = false, t = 0;
+    const fetchImpl = async () => { calls++; await new Promise((r) => setTimeout(r, 10));
+      return fail ? { ok: false, status: 429 } : { ok: true, json: async () => ({ transactions: [] }) }; };
+    const feed = createFeed({ config: testConfig(), store: { isRedeemed: () => false }, fetch: fetchImpl, now: () => t });
+    await Promise.all(Array.from({ length: 200 }, () => feed()));
+    assert.equal(calls, 1);
+    t = 10_000; fail = true;
+    const results = await Promise.allSettled(Array.from({ length: 100 }, () => feed()));
+    assert.ok(results.every((r) => r.status === "rejected"));
+    assert.equal(calls, 2);
+    t = 15_000;
+    await assert.rejects(feed(), /429/);
+    assert.equal(calls, 2, "a cached failure is not retried inside the window");
   });
 });

@@ -28,6 +28,8 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   const payee = (env.HEDERA_PAYEE_ACCOUNT ?? "").trim();
   if (!ACCOUNT_ID.test(payee) || payee === "0.0.0") {
     errors.push("HEDERA_PAYEE_ACCOUNT must be the Hedera account id Coach is paid into, e.g. 0.0.1234 (create one with: npm run setup-payee)");
+  } else if (Number(payee.split(".")[2]) <= 1000) {
+    errors.push(`HEDERA_PAYEE_ACCOUNT ${payee} is a system account (0.0.1-0.0.1000), where fees or rewards could look like payments`);
   }
 
   const mirrorUrl = (env.HEDERA_MIRROR || "https://testnet.mirrornode.hedera.com").replace(/\/+$/, "");
@@ -47,7 +49,7 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     mirrorUrl,
     nonceSecret,
     nonceTtlS: int("NONCE_TTL_S", 600),              // a 402 quote is valid for 10 minutes
-    maxPaymentAgeS: int("MAX_PAYMENT_AGE_S", 600),   // consensus time must be this recent
+    maxPaymentAgeS: int("MAX_PAYMENT_AGE_S", 1800),  // redeem within 30 min of consensus (room for mirror lag and retries)
     usedTxIdsFile: env.USED_TXIDS_FILE || "./data/used-txids.json",
     proofsPerMinute: int("PROOFS_PER_MIN", 30),      // per client IP; the agent needs at most ~15/min
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ""),

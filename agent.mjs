@@ -20,6 +20,9 @@ try { operatorKey = PrivateKey.fromStringDer(HEDERA_OPERATOR_KEY); }
 catch { fail("HEDERA_OPERATOR_KEY is not a DER-encoded private key (portal.hedera.com shows it as 'DER Encoded')."); }
 
 const url = `${COACH_URL}/api/coach?q=${encodeURIComponent(question)}`;
+// The proof headers work like a bearer token until redeemed, so never send them in clear text off this machine.
+const { protocol, hostname } = new URL(url);
+if (protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname)) fail(`Refusing to send payment proofs over ${protocol} to ${hostname}; use https.`);
 
 // 1. Ask without paying, and read the terms.
 log("1/4", `GET ${url}`);
@@ -66,7 +69,8 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     process.exit(0);
   }
   if (!body.retryable && res.status < 500) fail(`Payment rejected (${res.status} ${body.code ?? ""}): ${body.error}`);
-  // Rate-limited or not yet visible: wait rather than abandon a paid call (the quote stays valid ~10 min).
+  // Rate-limited or not yet visible: wait rather than abandon a paid call. The server judges the quote at
+  // consensus time and accepts proofs for MAX_PAYMENT_AGE_S (default 30 min) after it, so waiting is safe.
   const wait = res.status === 429 ? Math.min(60, Number(res.headers.get("retry-after")) || 10) : 2;
   log("...", `${body.error ?? `HTTP ${res.status}`} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in ${wait}s`);
   await sleep(wait * 1000);
