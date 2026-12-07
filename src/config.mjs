@@ -37,8 +37,10 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
   const teamAccounts = () => {
     const ids = accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS);
     for (const id of ids) {
-      if (id === payee) errors.push(`TEAM_ACCOUNTS must not include Coach's own account ${id}`);
-      else if (ACCOUNT_ID.test(id) && Number(id.split(".")[2]) <= 1000) errors.push(`TEAM_ACCOUNTS has a system account ${id} (0.0.1-0.0.1000)`);
+      if (!ACCOUNT_ID.test(id)) continue; // already reported as invalid
+      if (!id.startsWith("0.0.")) errors.push(`TEAM_ACCOUNTS ${id} is not a shard 0, realm 0 account (Hedera testnet uses 0.0.x)`);
+      else if (id === payee) errors.push(`TEAM_ACCOUNTS must not include Coach's own account ${id}`);
+      else if (Number(id.split(".")[2]) <= 1000) errors.push(`TEAM_ACCOUNTS has a system account ${id} (0.0.1-0.0.1000)`);
     }
     return ids;
   };

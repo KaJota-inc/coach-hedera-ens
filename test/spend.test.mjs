@@ -128,6 +128,28 @@ describe("spend policy: caps", () => {
     p.tick(5_000);
     assert.equal(ask(p).ok, true, "authorise() alone recovers");
   });
+  it("keeps the fail-closed state across restarts even when the boot write fails after a corrupt read", () => {
+    const { writeFileSync, mkdirSync, readFileSync } = require("node:fs");
+    const stateFile = tmpFile("spend.json");
+    writeFileSync(stateFile, "{trunc");
+    mkdirSync(`${stateFile}.tmp`); // the write of the replacement now fails (EISDIR)
+    assert.equal(policy({ stateFile }).status().spentTinybar, 20_000_000);
+    assert.equal(readFileSync(stateFile, "utf8"), "{trunc", "the untrusted file stays until it is atomically replaced");
+    const second = policy({ stateFile }); // the second boot must not see a missing file, i.e. a fresh day
+    assert.equal(second.status().spentTinybar, 20_000_000);
+    require("node:fs").rmdirSync(`${stateFile}.tmp`);
+    second.tick(5_000);
+    assert.equal(ask(second).reason, "daily_cap", "after the disk recovers, still fully spent");
+  });
+  it("does not stall save retries when the clock steps back", () => {
+    const stateFile = tmpFile("spend.json");
+    const dir = dirname(stateFile);
+    const p = policy({ stateFile });
+    chmodSync(dir, 0o555);
+    try { ask(p).settle({ status: "paid" }); p.tick(5_000); p.mode(5 * HBAR); } finally { chmodSync(dir, 0o755); }
+    p.tick(-3_600_000); // NTP steps the clock back an hour
+    assert.equal(p.mode(5 * HBAR).mode, "active");
+  });
   it("keeps a copy of an untrusted state file before replacing it", () => {
     const { writeFileSync, readdirSync } = require("node:fs");
     const stateFile = tmpFile("spend.json");

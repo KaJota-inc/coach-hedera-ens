@@ -36,6 +36,21 @@ const counterpartyOf = (tx, account, skip = new Set()) => {
 // "Team" if the fee payer OR any debited account is the team's: a team account funding a transfer someone else
 // submits is still the team paying itself.
 const isTeam = (tx, payer, team) => team.has(payer) || (tx.transfers ?? []).some((t) => t.amount < 0 && team.has(t.account));
+// A sweep's transfers, one entry per account, with each staking reward moved off its recipient and back onto
+// 0.0.800, so 0.0.800's own fee share shows as the credit it is. null unless every amount is a safe integer
+// and the list sums to zero: the sweep rule's bound depends on it.
+const REWARD_ACCOUNT = "0.0.800";
+function sweepTransfers(tx) {
+  const list = tx.transfers ?? [];
+  const rewards = tx.staking_reward_transfers ?? [];
+  if (!list.every((t) => Number.isSafeInteger(t.amount)) || list.reduce((x, t) => x + t.amount, 0) !== 0) return null;
+  if (!rewards.every((r) => Number.isSafeInteger(r.amount) && r.amount >= 0)) return null;
+  const amounts = new Map();
+  const add = (account, amount) => amounts.set(account, (amounts.get(account) ?? 0) + amount);
+  for (const t of list) add(t.account, t.amount);
+  for (const r of rewards) { add(r.account, -r.amount); add(REWARD_ACCOUNT, r.amount); }
+  return [...amounts].map(([account, amount]) => ({ account, amount }));
+}
 const memoOf = (tx) => Buffer.from(tx.memo_base64 ?? "", "base64").toString("utf8");
 const seconds = (ts) => Number(String(ts).split(".")[0]);
 
@@ -52,13 +67,15 @@ function classify(tx, { account, priceTinybar, isRedeemed, team, sellers }) {
     // HBAR went where, so assume the worst: Coach's outflow first covers every non-team credit (outsiders, fees,
     // staking accounts, anything), and only the rest counts as a withdrawal. So neither a team-to-team shuffle
     // nor a team credit funded from elsewhere (another signer, a staking reward) can hide a payment to anyone
-    // else. (A transfer list sums to zero, so the rest, out - others, is the team's net gain less any other
-    // debits: it never exceeds what the team received.)
+    // else. On the normalised list (see sweepTransfers) amounts sum to zero and Coach's entry is -out, so
+    // out - others = the team's net gain + other debits <= the team's net gain. A list that is not provably
+    // well formed excludes nothing: the whole outflow is a cost.
     const sweep = memo.startsWith(SWEEP_MEMO_PREFIX);
     if (sweep) {
-      const others = (tx.transfers ?? []).filter((t) => t.amount > 0 && t.account !== account && !team.has(t.account)).reduce((x, t) => x + t.amount, 0);
-      const toTeam = Math.max(0, out - others);
-      const teamTo = (tx.transfers ?? []).filter((t) => t.amount > 0 && team.has(t.account)).sort((a, b) => b.amount - a.amount)[0]?.account ?? null;
+      const list = sweepTransfers(tx) ?? [];
+      const others = list.filter((t) => t.amount > 0 && !team.has(t.account)).reduce((x, t) => x + t.amount, 0); // Coach's entry is negative here
+      const toTeam = list.length ? Math.max(0, out - others) : 0;
+      const teamTo = list.filter((t) => t.amount > 0 && team.has(t.account)).sort((a, b) => b.amount - a.amount)[0]?.account ?? null;
       if (toTeam > 0) rows.push({ ...base, to: teamTo, kind: "excluded", reason: "withdrawal to owner", amount: toTeam });
       out -= toTeam;
       if (out === 0) return rows;

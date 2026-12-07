@@ -10,7 +10,7 @@
 //
 // Modes: "active" buys inputs; "frugal" stops buying and answers from the free fallback; "shutdown" stops
 // quoting entirely (PAUSED=1, or the balance is below the hard floor needed to keep its own ledger honest).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const HBAR_ASSET = "0.0.0";
@@ -48,7 +48,9 @@ export function createSpendPolicy({
   }
   function corrupt(why) {
     log.error(`spend state ${stateFile} unreadable (${why}): treating today as fully spent`);
-    try { renameSync(stateFile, `${stateFile}.corrupt-${now()}`); } catch { /* unreadable or absent: nothing to keep */ }
+    // Copy, never move: the untrusted file must stay in place until persist() atomically replaces it, or a
+    // failed write (full disk, crash) would leave no file, and the next boot would read that as a fresh day.
+    try { copyFileSync(stateFile, `${stateFile}.corrupt-${now()}`); } catch { /* unreadable: nothing to keep */ }
     return { ...fresh(), spentTinybar: dailyCapTinybar };
   }
   function persist() {
@@ -66,6 +68,7 @@ export function createSpendPolicy({
   }
   // While unsaved, retry the save (throttled: the 402 quote path calls mode() on every request).
   function retrySave() {
+    if (now() < lastAttempt) lastAttempt = -Infinity; // the clock stepped back: do not stall recovery
     if (!unsaved || now() - lastAttempt < SAVE_RETRY_MS) return;
     lastAttempt = now();
     persist();

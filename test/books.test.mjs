@@ -100,6 +100,29 @@ describe("books: records the re-review found hidden", () => {
     const real = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -105 }, { account: A, amount: 100 }, { account: "0.0.98", amount: 5 }] });
     assert.equal(summarise([real]).costs.totalTinybar, 5);
   });
+  it("with a legacy fee split, 0.0.800's fee share netted against a reward is still a cost", () => {
+    const A = "0.0.11768477";
+    // Coach sweeps 1000 to A and pays a 100 fee (node 50, 0.0.98 30, 0.0.800 20); 0.0.800 also pays Coach a 30 reward.
+    const tx = { ...row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_070 }, { account: A, amount: 1_000 },
+      { account: "0.0.3", amount: 50 }, { account: "0.0.98", amount: 30 }, { account: "0.0.800", amount: -10 }] }),
+    staking_reward_transfers: [{ account: PAYEE, amount: 30 }] };
+    const b = summarise([tx]);
+    assert.deepEqual([b.costs.totalTinybar, b.rows.find((r) => r.kind === "excluded").amount], [100, 1_000]);
+  });
+  it("excludes nothing from a sweep whose transfer list is not provably well formed", () => {
+    const A = "0.0.11768477";
+    const missing = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_600 }, { account: A, amount: 1_000 }, { account: "0.0.4444" }, { account: "0.0.98", amount: 100 }] });
+    const unbalanced = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_600 }, { account: A, amount: 1_000 }] });
+    const badReward = { ...row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_005 }, { account: A, amount: 1_000 }, { account: "0.0.98", amount: 5 }] }),
+      staking_reward_transfers: [{ account: A, amount: -50 }] };
+    const fractional = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_600 }, { account: A, amount: 1_599.5 }, { account: "0.0.4444", amount: 0.5 }] }); // sums to zero
+    for (const tx of [missing, unbalanced, fractional]) assert.equal(summarise([tx]).costs.totalTinybar, 1_600);
+    assert.equal(summarise([badReward]).costs.totalTinybar, 1_005);
+  });
+  it("nets Coach's own split entries before applying the sweep rule", () => {
+    const tx = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -1_105 }, { account: PAYEE, amount: 100 }, { account: "0.0.11768477", amount: 1_000 }, { account: "0.0.98", amount: 5 }] });
+    assert.equal(summarise([tx]).costs.totalTinybar, 5);
+  });
   it("names the team account on a withdrawal row, and the real recipient on a cost row outside sweeps", () => {
     const sweep = row({ payer: PAYEE, memo: "coach-sweep:x", transfers: [{ account: PAYEE, amount: -3_000_000_005 }, { account: "0.0.11768477", amount: 1_000_000_000 }, { account: "0.0.4444", amount: 2_000_000_000 }, { account: "0.0.98", amount: 5 }] });
     assert.equal(summarise([sweep]).rows.find((r) => r.kind === "excluded").to, "0.0.11768477");
