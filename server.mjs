@@ -176,21 +176,33 @@ export async function coachAnswer(question, fetchImpl = fetch) {
   }
 }
 
-// ---- public feed: SUCCESS Coach payments into the payee, straight from the mirror node ----
+// ---- public feed: what this server actually served, cross-checked against the mirror node ----
+// Headline numbers count only payments this server REDEEMED (tx id in the replay list) at full price,
+// from accounts other than our own test accounts. Mirror data alone can't prove a call was served,
+// and anyone can send tiny transfers with a look-alike memo.
+const TEAM_ACCOUNTS = new Set((process.env.TEAM_ACCOUNTS ?? "0.0.11768477").split(",").map((s) => s.trim()).filter(Boolean));
 let feedCache = { at: 0, body: null };
-export function summariseFeed(transactions) {
-  const payments = [];
+export function summariseFeed(transactions, redeemed = usedTxIds) {
+  const rows = [];
   for (const tx of transactions || []) {
     if (tx.result !== "SUCCESS") continue;
     const memo = Buffer.from(tx.memo_base64 || "", "base64").toString("utf8");
     if (!memo.startsWith("coach-x402")) continue;
     const amount = (tx.transfers || []).filter((t) => t.account === PAYEE && t.amount > 0).reduce((s, t) => s + t.amount, 0);
-    if (amount <= 0) continue;
-    payments.push({ txId: tx.transaction_id, payer: tx.transaction_id.split("-")[0], amount, consensusTimestamp: tx.consensus_timestamp,
+    if (amount < PRICE_TINYBARS) continue; // below the price is never a paid call (and is the cheap way to spam)
+    const payer = tx.transaction_id.split("-")[0];
+    rows.push({ txId: tx.transaction_id, payer, amount, consensusTimestamp: tx.consensus_timestamp,
+      served: redeemed.has(tx.transaction_id), team: TEAM_ACCOUNTS.has(payer),
       hashscan: `https://hashscan.io/testnet/transaction/${tx.consensus_timestamp}` });
   }
-  return { payee: PAYEE, network: NETWORK, priceTinybar: PRICE_TINYBARS, count: payments.length,
-    totalTinybar: payments.reduce((s, p) => s + p.amount, 0), payments };
+  const served = rows.filter((r) => r.served);
+  const external = served.filter((r) => !r.team);
+  return {
+    payee: PAYEE, network: NETWORK, priceTinybar: PRICE_TINYBARS, window: "last 100 transfers into the payee",
+    servedCalls: served.length, teamTestCalls: served.length - external.length,
+    externalCalls: external.length, externalEarnedTinybar: external.reduce((s, r) => s + r.amount, 0),
+    payments: rows,
+  };
 }
 async function feed(fetchImpl = fetch) {
   if (feedCache.body && Date.now() - feedCache.at < 10_000) return feedCache.body;

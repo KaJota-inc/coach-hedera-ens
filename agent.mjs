@@ -65,6 +65,12 @@ log("   ", `HashScan: https://hashscan.io/testnet/transaction/${encodeURICompone
 for (let attempt = 1; attempt <= 15; attempt++) {
   const res = await fetch(url, { headers: { "X-PAYMENT": txId, "X-PAYMENT-SIGNATURE": signature } });
   const body = await res.json();
+  if (res.status === 429) { // rate-limited: wait it out rather than abandon a paid call (the quote stays valid ~10 min)
+    const wait = Math.min(60, Number(res.headers.get("retry-after")) || 10);
+    log("...", `rate-limited (attempt ${attempt}); waiting ${wait}s`);
+    await sleep(wait * 1000);
+    continue;
+  }
   if (res.status === 200) {
     log("4/4", `200 OK (answered by ${body.source}) — ${body.answer}`);
     console.log("X-PAYMENT-RESPONSE:", res.headers.get("x-payment-response"));

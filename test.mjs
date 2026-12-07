@@ -143,13 +143,26 @@ await check("answer uses Gemini when it responds, template when it fails", async
   delete process.env.GEMINI_API_KEY;
 });
 
-await check("feed counts only SUCCESS Coach payments into the payee", () => {
-  const t = (result, memo, amount, account = "0.0.5005") => ({ result, transaction_id: "0.0.9-1-1", consensus_timestamp: "1.1",
-    memo_base64: Buffer.from(memo).toString("base64"), transfers: [{ account, amount }] });
-  const f = S.summariseFeed([t("SUCCESS", "coach-x402:1.ab", 100), t("INSUFFICIENT_PAYER_BALANCE", "coach-x402:1.ab", 100),
-    t("SUCCESS", "faucet", 500), t("SUCCESS", "coach-x402:1.ab", 100, "0.0.7")]);
-  assert.equal(f.count, 1);
-  assert.equal(f.totalTinybar, 100);
+await check("feed headline counts only redeemed full-price payments, excluding team and spam", () => {
+  const t = (id, { result = "SUCCESS", memo = "coach-x402:1.ab", amount = 100, account = "0.0.5005" } = {}) => ({ result, transaction_id: id,
+    consensus_timestamp: "1.1", memo_base64: Buffer.from(memo).toString("base64"), transfers: [{ account, amount }] });
+  const redeemed = new Set(["0.0.21-1-1", "0.0.11768477-1-2"]);
+  const spam = Array.from({ length: 50 }, (_, i) => t(`0.0.66-1-${i}`, { memo: "coach-x402 lol", amount: 1 }));
+  const f = S.summariseFeed([
+    t("0.0.21-1-1"),                                   // outside agent, served: counts
+    t("0.0.11768477-1-2"),                             // team test, served: shown, not earned
+    t("0.0.22-1-3"),                                   // paid in full but never redeemed: shown, not counted
+    t("0.0.23-1-4", { result: "INSUFFICIENT_PAYER_BALANCE" }),
+    t("0.0.24-1-5", { memo: "faucet", amount: 500 }),
+    t("0.0.25-1-6", { account: "0.0.7" }),
+    ...spam,
+  ], redeemed);
+  assert.equal(f.servedCalls, 2);
+  assert.equal(f.teamTestCalls, 1);
+  assert.equal(f.externalCalls, 1);
+  assert.equal(f.externalEarnedTinybar, 100);
+  assert.deepEqual(f.payments.map((p) => [p.txId, p.served, p.team]),
+    [["0.0.21-1-1", true, false], ["0.0.11768477-1-2", true, true], ["0.0.22-1-3", false, false]]);
 });
 await check("payment proofs are rate-limited per IP per minute", () => {
   const ok = Array.from({ length: 31 }, () => S.allowProof("1.2.3.4", NOW));

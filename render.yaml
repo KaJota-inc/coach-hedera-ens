@@ -4,7 +4,7 @@ services:
     name: coach-x402-hedera
     runtime: node
     plan: starter            # paid, always on; the free plan sleeps after 15 min idle
-    branch: premium
+    branch: post-submission  # deploy only the reviewed, integrated branch
     buildCommand: npm ci
     startCommand: node server.mjs
     healthCheckPath: /healthz
@@ -13,6 +13,8 @@ services:
         value: "22"
       - key: HEDERA_PAYEE_ACCOUNT
         value: "0.0.11768485"
+      - key: TEAM_ACCOUNTS     # our own test agent: tagged on the page, excluded from earnings
+        value: "0.0.11768477"
       - key: USED_TXIDS_FILE
         value: /var/data/used-txids.json
       - key: NONCE_SECRET
