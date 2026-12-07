@@ -13,6 +13,7 @@ const SYSTEM = "You are Coach, a concise business coach for small traders and ma
 export function createInputBuyer({ url, model, network, scheme, policy, balance, fetch: fetchImpl = fetch, timeoutMs = 25_000, log = console }) {
   return async function buy(question, { revenueTinybar }) {
     let ticket = null;
+    let chosen = null;
     let created = false;
     let refusal = null;
     const client = new x402Client()
@@ -29,6 +30,7 @@ export function createInputBuyer({ url, model, network, scheme, policy, balance,
         const a = policy.authorise({ payTo: r.payTo, amount: Number(r.amount), balanceTinybar: bal, revenueTinybar });
         if (!a.ok) { refusal = a.reason; return { abort: true, reason: a.reason }; }
         ticket = a;
+        chosen = { tinybar: Number(r.amount), seller: r.payTo };
       })
       .onAfterPaymentCreation(async () => { created = true; });
     const pay = wrapFetchWithPayment(fetchImpl, client);
@@ -59,7 +61,7 @@ export function createInputBuyer({ url, model, network, scheme, policy, balance,
 
     let answer = null;
     try { answer = (await res.json())?.choices?.[0]?.message?.content?.trim() || null; } catch { /* below */ }
-    const purchase = ticket ? { txId, settled: settlement?.success === true } : null;
+    const purchase = ticket ? { txId, settled: settlement?.success === true, ...chosen } : null;
     if (!answer) return { ok: false, reason: "seller returned no answer", purchase };
     log.log(`bought input from seller: tx ${txId ?? "?"}`);
     return { ok: true, answer, model, purchase };

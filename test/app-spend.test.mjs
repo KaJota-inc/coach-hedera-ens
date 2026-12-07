@@ -14,7 +14,7 @@ after(() => servers.forEach((s) => s.close()));
 
 const fakeScheme = { scheme: "exact", createPaymentPayload: async (x402Version, req) => ({ x402Version, payload: { transaction: `tx-${req.amount}` } }) };
 
-async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, scheme = fakeScheme } = {}) {
+async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, scheme = fakeScheme, ledger = null } = {}) {
   let mirror = stubMirror();
   const sellerCalls = [];
   const fetchImpl = async (input, init) => {
@@ -34,7 +34,7 @@ async function start({ balance = 5 * HBAR, sellerAmount = "6160041", env = {}, s
     return mirror(input, init);
   };
   const config = testConfig({ PRICE_TINYBARS: "10000000", INPUT_SELLERS: SELLER, INPUT_URL: "https://seller.test/v1/chat", ...env });
-  const { server } = createApp(config, { fetch: fetchImpl, now: () => NOW + 10, log: quietLog, scheme });
+  const { server } = createApp(config, { fetch: fetchImpl, now: () => NOW + 10, log: quietLog, scheme, ledger });
   servers.push(server);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -58,7 +58,7 @@ describe("HTTP with spending on", () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.source, "x402:nvidia/nemotron-3.5-bolt");
-    assert.deepEqual(body.input, { txId: "0.0.7162784@1.2", settled: true });
+    assert.deepEqual(body.input, { txId: "0.0.7162784@1.2", settled: true, tinybar: 6_160_041, seller: SELLER });
     const s = await (await app.get("/api/status")).json();
     assert.equal(s.mode, "active");
     assert.equal(s.spend.spentTinybar, 6_160_041);
@@ -83,6 +83,21 @@ describe("HTTP with spending on", () => {
     }
     assert.ok(app.sellerCalls.length >= 2, "the seller was asked for terms");
     assert.equal(app.sellerCalls.filter(Boolean).length, 0, "but never paid");
+  });
+});
+
+describe("HTTP: every paid call is entered in the ledger", () => {
+  it("records revenue, the input bought, the price and the source; team payers are marked", async () => {
+    const entries = [];
+    const ledger = { record: (e) => entries.push(e), status: () => ({ published: entries.length }) };
+    const app = await start({ ledger, env: { TEAM_ACCOUNTS: "0.0.9" } });
+    await app.payFor("0.0.9-1-320");
+    assert.equal(entries.length, 1);
+    const e = entries[0];
+    assert.deepEqual(e.revenue, { tx: "0.0.9-1-000000320", payer: "0.0.9", tinybar: 10_000_000, team: true });
+    assert.deepEqual(e.input, { tx: "0.0.7162784@1.2", tinybar: 6_160_041, seller: SELLER });
+    assert.deepEqual([e.type, e.price, e.source], ["call", 10_000_000, "x402:nvidia/nemotron-3.5-bolt"]);
+    assert.equal((await (await app.get("/api/status")).json()).ledger.published, 1);
   });
 });
 

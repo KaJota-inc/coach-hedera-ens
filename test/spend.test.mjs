@@ -170,6 +170,6 @@ describe("buyer: through the real x402 client", () => {
   it("reports a paid-but-empty answer as a failure, with the purchase attached", async () => {
     const p = policy();
     const r = await buyer(p, stubSeller({ body: { choices: [] } }))("q", { revenueTinybar: 10_000_000 });
-    assert.deepEqual([r.ok, r.purchase.settled], [false, true]);
+    assert.deepEqual([r.ok, r.purchase.settled, r.purchase.tinybar, r.purchase.seller], [false, true, 6_160_041, SELLER]);
   });
 });

@@ -32,7 +32,8 @@ const resourceOf = (req, url) => {
 };
 
 // `scheme` is Coach's x402 signing scheme (wallet.mjs); without one Coach never spends and answers from its fallback.
-export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log = console, scheme = null } = {}) {
+// `ledger` (ledger.mjs) publishes one HCS message per paid call; optional.
+export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log = console, scheme = null, ledger = null } = {}) {
   const store = createReplayStore(config.usedTxIdsFile, { log });
   const payments = createPayments({ config, store, fetch: fetchImpl, now });
   const feed = createFeed({ config, store, fetch: fetchImpl });
@@ -104,6 +105,11 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
       else log.warn(`input not bought (${bought.reason}); answering from the fallback`);
     }
     answer ??= await coachAnswer(question, { ...config.gemini, fetch: fetchImpl, log });
+    ledger?.record({
+      type: "call", at: new Date(now() * 1000).toISOString(), price: v.price, source: answer.source,
+      revenue: { tx: v.txId, payer: v.payer, tinybar: v.paid, team: config.teamAccounts.includes(v.payer) },
+      input: answer.input ? { tx: answer.input.txId, tinybar: answer.input.tinybar, seller: answer.input.seller } : null,
+    });
     return send(res, 200, answer, {
       "x-payment-response": JSON.stringify({ settled: true, network: NETWORK, txId: v.txId, paid: v.paid }),
     });
@@ -127,7 +133,7 @@ export function createApp(config, { fetch: fetchImpl = fetch, now = nowSec, log 
         case "/healthz":
           return send(res, 200, { ok: true });
         case "/api/status":
-          return send(res, 200, { ...(await standing()), spend: policy.status(), floorPriceTinybar: config.priceTinybar,
+          return send(res, 200, { ...(await standing()), spend: policy.status(), ledger: ledger?.status() ?? null, floorPriceTinybar: config.priceTinybar,
             sellers: config.inputSellers, network: NETWORK, payTo: config.payee }, { "cache-control": "no-store" });
         case "/api/feed":
           try {

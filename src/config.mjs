@@ -59,6 +59,7 @@ export function loadConfig(env = process.env, { warn = console.warn } = {}) {
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ""),
     teamAccounts: accountList("TEAM_ACCOUNTS", env.TEAM_ACCOUNTS),
     inputSellers: accountList("INPUT_SELLERS", env.INPUT_SELLERS), // accounts Coach buys its inputs from
+    ledgerTopicId: accountList("LEDGER_TOPIC_ID", env.LEDGER_TOPIC_ID)[0] ?? null, // HCS topic for Coach's ledger
     // Coach spending its own HBAR on inputs (see spend-policy.mjs). Off unless COACH_ACCOUNT_KEY is set.
     spend: {
       x402Network: "hedera:testnet",
