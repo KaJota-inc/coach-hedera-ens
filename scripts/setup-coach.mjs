@@ -22,7 +22,16 @@ if (!HEDERA_OPERATOR_ID || !HEDERA_OPERATOR_KEY) { console.error("Missing HEDERA
 if (!(hbar >= 2 && hbar <= 50)) { console.error("Initial balance must be 2–50 testnet HBAR."); process.exit(1); }
 if (existsSync(out)) { console.error(`${out} already exists; refusing to overwrite a key. Move it away first if you really mean a new account.`); process.exit(1); }
 
-console.log(`Network: Hedera TESTNET. Operator ${HEDERA_OPERATOR_ID} will fund a new Coach account with ${hbar} HBAR.`);
+// Check the operator can pay BEFORE a key is saved: a failed create used to leave a key for no account behind.
+const mirror = process.env.HEDERA_MIRROR || "https://testnet.mirrornode.hedera.com";
+const opBalance = await fetch(`${mirror}/api/v1/accounts/${HEDERA_OPERATOR_ID}?transactions=false`).then((r) => r.json()).then((a) => a.balance?.balance).catch(() => null);
+if (!Number.isSafeInteger(opBalance)) { console.error("Could not read the operator's balance from the mirror node; try again."); process.exit(1); }
+const needTinybar = hbar * 1e8 + 1e8; // the initial balance plus 1 HBAR headroom for fees
+if (opBalance < needTinybar) {
+  console.error(`Operator ${HEDERA_OPERATOR_ID} holds ${(opBalance / 1e8).toFixed(2)} HBAR; funding ${hbar} needs about ${needTinybar / 1e8}. Top it up from the testnet faucet, or fund less.`);
+  process.exit(1);
+}
+console.log(`Network: Hedera TESTNET. Operator ${HEDERA_OPERATOR_ID} (${(opBalance / 1e8).toFixed(2)} HBAR) will fund a new Coach account with ${hbar} HBAR.`);
 console.log("Coach will then create its ledger topic (submit key = Coach's key), paying ~0.2 HBAR itself, so the cost shows in its books.");
 console.log(`The key goes to ${out} (mode 0600) and is never printed.`);
 if (!go) { console.log("\nDry run: nothing submitted. Re-run with --yes to do it."); process.exit(0); }
