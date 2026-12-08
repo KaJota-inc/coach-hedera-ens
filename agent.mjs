@@ -2,6 +2,7 @@
 // then retries with the transaction id plus its signature as proof, and prints the answer.
 // Run: npm run agent -- "how should I price my product?"
 import { Client, Hbar, HbarUnit, PrivateKey, TransferTransaction } from "@hashgraph/sdk";
+import { retryDecision } from "./src/retry.mjs";
 import { normaliseTxId } from "./src/txid.mjs";
 
 const { HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY } = process.env;
@@ -61,18 +62,25 @@ const signature = Buffer.from(operatorKey.sign(Buffer.from(normaliseTxId(txId)))
 
 // 3. Retry with proof. The mirror node lags consensus by a few seconds, so "not found yet" is retryable.
 for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-  const res = await fetch(url, { headers: { "X-PAYMENT": txId, "X-PAYMENT-SIGNATURE": signature } });
-  const body = await res.json().catch(() => ({}));
+  let res;
+  try {
+    res = await fetch(url, { headers: { "X-PAYMENT": txId, "X-PAYMENT-SIGNATURE": signature } });
+  } catch (e) { // network error after paying (reset, DNS, cold start): transient, so keep the paid call alive
+    log("...", `network error: ${e.cause?.code ?? e.message} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in 2s`);
+    await sleep(2000);
+    continue;
+  }
+  const body = (await res.json().catch(() => null)) ?? {};
   if (res.status === 200) {
     log("4/4", `200 OK (answered by ${body.source}) — ${body.answer}`);
     console.log("X-PAYMENT-RESPONSE:", res.headers.get("x-payment-response"));
     process.exit(0);
   }
-  if (!body.retryable && res.status < 500) fail(`Payment rejected (${res.status} ${body.code ?? ""}): ${body.error}`);
-  // Rate-limited or not yet visible: wait rather than abandon a paid call. The server judges the quote at
-  // consensus time and accepts proofs for MAX_PAYMENT_AGE_S (default 30 min) after it, so waiting is safe.
-  const wait = res.status === 429 ? Math.min(60, Number(res.headers.get("retry-after")) || 10) : 2;
-  log("...", `${body.error ?? `HTTP ${res.status}`} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in ${wait}s`);
-  await sleep(wait * 1000);
+  // Rate-limited or not yet visible: wait rather than abandon a paid call. Current servers judge the quote at
+  // consensus time and accept proofs for 30 min after it; older ones (0002891) allow 10 min from the quote.
+  const next = retryDecision(res.status, body, res.headers.get("retry-after"));
+  if (!next.retry) fail(`Payment rejected (${res.status} ${body.code ?? ""}): ${body.error}`);
+  log("...", `${body.error ?? `HTTP ${res.status}`} (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in ${next.waitS}s`);
+  await sleep(next.waitS * 1000);
 }
 fail("Gave up waiting for the server to verify the payment.");

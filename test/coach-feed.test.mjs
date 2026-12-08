@@ -51,6 +51,12 @@ describe("earnings feed", () => {
       [["0.0.21-1-1", true, false], ["0.0.11768477-1-2", true, true], ["0.0.22-1-3", false, false]]);
     assert.equal(f.payments[0].hashscan, "https://hashscan.io/testnet/transaction/1.1");
   });
+  it("tags a team-funded payment as team whoever paid the fee, and counts a repeated row once", () => {
+    const tx = { result: "SUCCESS", transaction_id: "0.0.8000-1-1", consensus_timestamp: "1.1", memo_base64: Buffer.from("coach-x402:1.a").toString("base64"),
+      transfers: [{ account: PAYEE, amount: PRICE }, { account: "0.0.11768477", amount: -PRICE }] };
+    const f = summariseFeed([tx, { ...tx }], { payee: PAYEE, priceTinybar: PRICE, isRedeemed: () => true, teamAccounts: ["0.0.11768477"] });
+    assert.deepEqual([f.servedCalls, f.externalCalls], [1, 0]);
+  });
 });
 
 describe("earnings feed: mirror-node load", () => {

@@ -118,6 +118,23 @@ describe("HTTP: robustness and other routes", () => {
     assert.equal(post.status, 405);
     assert.equal(post.headers.get("allow"), "GET, HEAD");
   });
+  it("serves the books page and /api/books, with a 502 rather than zeros when the mirror fails", async () => {
+    const app = await start();
+    const page = await app.get("/books");
+    assert.match(await page.text(), /Coach's books/);
+    const b = await (await app.get("/api/books")).json();
+    assert.deepEqual([b.account, b.netTinybar], [PAYEE, 0]);
+    const down = await start({ mirror: async () => ({ ok: false, status: 503, json: async () => ({}) }) });
+    assert.equal((await down.get("/api/books")).status, 502);
+  });
+  it("redeems a wallet payment with the claim token from the 402 terms", async () => {
+    const app = await start();
+    const terms = (await (await app.get("/api/coach?q=price")).json()).accepts[0];
+    app.setMirror(stubMirror({ records: [txRecord({ memo: memoB64(terms.extra.memo) })] }));
+    const claim = (token) => app.get("/api/coach?q=price", { "x-payment": "0.0.9@1.000000077", "x-payment-claim": token });
+    assert.equal((await (await claim("0".repeat(32))).json()).code, "bad_claim");
+    assert.equal((await claim(terms.extra.claimToken)).status, 200);
+  });
   it("/api/feed reports what the mirror shows, cross-checked against redeemed ids", async () => {
     const feedTx = { ...txRecord(), transaction_id: "0.0.21-1-000000001", memo_base64: memoB64("coach-x402:x") };
     const app = await start({ mirror: stubMirror({ feed: [feedTx] }) });

@@ -17,13 +17,13 @@ export const tmpFile = (name = "used.json") => join(mkdtempSync(join(tmpdir(), "
 
 export function testConfig(env = {}) {
   return loadConfig({
-    HEDERA_PAYEE_ACCOUNT: PAYEE, PRICE_TINYBARS: String(PRICE), NONCE_SECRET: SECRET, USED_TXIDS_FILE: tmpFile(), ...env,
+    HEDERA_PAYEE_ACCOUNT: PAYEE, PRICE_TINYBARS: String(PRICE), NONCE_SECRET: SECRET, USED_TXIDS_FILE: tmpFile(), SPEND_STATE_FILE: tmpFile("spend.json"), ...env,
   }, { warn() {} });
 }
 
 export const payerKey = PrivateKey.generateECDSA();
 export const otherKey = PrivateKey.generateECDSA();
-export const nonceAt = (t = NOW, { secret = SECRET, payee = PAYEE } = {}) => createNonces({ secret, payee, ttlS: 600 }).issue(t);
+export const nonceAt = (t = NOW, { secret = SECRET, payee = PAYEE, price = PRICE } = {}) => createNonces({ secret, payee, ttlS: 600 }).issue(t, price);
 export const memoB64 = (text = `coach-x402:${nonceAt()}`) => Buffer.from(text).toString("base64");
 
 export const sign = (txId, key = payerKey) => Buffer.from(key.sign(Buffer.from(normaliseTxId(txId)))).toString("hex");

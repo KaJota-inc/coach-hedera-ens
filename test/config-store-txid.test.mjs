@@ -23,6 +23,9 @@ describe("config fails closed", () => {
     assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: "0.0.12; drop" }), /HEDERA_PAYEE_ACCOUNT/);
     assert.equal(load({ HEDERA_PAYEE_ACCOUNT: "0.0.05005" }).payee, "0.0.5005", "canonical, as the mirror prints it");
     assert.deepEqual(load({ TEAM_ACCOUNTS: "00.0.011768477" }).teamAccounts, ["0.0.11768477"]);
+    for (const bad of ["1.0.5005", "0.1.11768477"]) assert.throws(() => load({ TEAM_ACCOUNTS: bad }), /not a shard 0, realm 0/, bad);
+    for (const bad of ["0.0.98", "0.0.800", "0.0.1000"]) assert.throws(() => load({ TEAM_ACCOUNTS: bad }), /TEAM_ACCOUNTS has a system account/, bad);
+    assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: "0.0.5005", TEAM_ACCOUNTS: "0.0.11768477,0.0.05005" }), /must not include Coach's own account/);
     for (const system of ["0.0.98", "0.0.800", "0.0.3", "0.0.0098"]) assert.throws(() => load({ HEDERA_PAYEE_ACCOUNT: system }), /system account/, system);
   });
   it("rejects a price or window that would not be a positive integer (NaN would accept any payment)", () => {

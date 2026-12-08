@@ -35,6 +35,8 @@
   .tag { font: 11px var(--mono); color: var(--warn); border: 1px solid #4a3a1f; border-radius: 4px; padding: 1px 5px; }
   .ok { font: 12px var(--mono); color: var(--money); }
   .note { color: var(--mute); font-size: 13px; margin-top: 10px; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font: 14px system-ui; cursor: pointer; }
+  button:hover { border-color: var(--money); }
   footer { margin-top: 48px; color: var(--mute); font-size: 13px; border-top: 1px solid var(--line); padding-top: 18px; }
   @media (max-width: 720px) { .ticker, .flow { grid-template-columns: 1fr; } }
 </style>
@@ -43,7 +45,8 @@
 <main>
   <div class="eyebrow">x402 · HTTP 402 Payment Required · Hedera testnet</div>
   <h1>An AI coach that agents pay per call, in HBAR.</h1>
-  <p class="lede">No API keys, no sign-up, no card form. An agent asks, gets a price, pays on Hedera, and proves it with a signed transaction id. The server holds no keys; the public mirror node is the source of truth.</p>
+  <p class="lede">No API keys, no sign-up, no card form. An agent (or you, from your own wallet) asks, gets a price, pays on Hedera, and is answered. Coach then pays another agent for the inference it uses, publishes every call to an HCS ledger, and keeps <a href="books">public books</a> where every row is a HashScan link.</p>
+  <p class="note" id="mode">Checking Coach's status…</p>
 
   <div class="ticker" aria-live="polite">
     <div><b id="earned">—</b><span>HBAR earned from outside agents</span></div>
@@ -55,7 +58,7 @@
   <div class="flow">
     <div class="step"><div class="n">1 · ASK</div><h3>402 with a quote</h3><p>The agent calls <code>/api/coach</code> and receives the price, the payee and a signed 10-minute nonce.</p></div>
     <div class="step"><div class="n">2 · PAY</div><h3>HBAR on Hedera</h3><p>It transfers the price with the nonce as memo. Finality in seconds, fees under a cent.</p></div>
-    <div class="step"><div class="n">3 · ANSWER</div><h3>Verified, then served</h3><p>It retries with the tx id plus its key's signature. Coach checks the mirror node and answers once.</p></div>
+    <div class="step"><div class="n">3 · ANSWER</div><h3>Verified, then served</h3><p>It retries with the tx id plus its key's signature (agents) or the private claim token from the quote (wallets). Coach checks the mirror node and answers once.</p></div>
   </div>
   <pre id="quote">Loading a live 402 from this server…</pre>
   <p class="note">That is the real response this server gives to an unpaid request, fetched just now.</p>
@@ -67,11 +70,29 @@
   </table>
   <p class="note">Rows are <code>SUCCESS</code> transfers of at least the price into the payee with a Coach memo, from the last 100 transfers. A call counts as <b>served</b> only if this server redeemed that payment; payments from our own test agent are tagged <b>team test</b> and excluded from earnings.</p>
 
+  <h2>Pay from your own wallet</h2>
+  <div class="step" id="pay">
+    <p style="margin:0 0 10px">Any Hedera testnet wallet works (HashPack, Blade, the portal). Get a quote, send exactly this transfer, then paste the transaction id. Your payment counts as outside revenue in the <a href="books">books</a>.</p>
+    <input id="q" placeholder="Your question, e.g. how should I price my soap?" maxlength="500" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#07090b;color:var(--text);font:14px system-ui">
+    <p><button id="getquote">1 · Get a quote</button></p>
+    <div id="terms" hidden>
+      <table>
+        <tr><th>Send to</th><td class="mono" id="t-to"></td><td><button data-copy="t-to">copy</button></td></tr>
+        <tr><th>Amount</th><td class="mono" id="t-amt"></td><td><button data-copy="t-amt">copy</button></td></tr>
+        <tr><th>Memo (exact)</th><td class="mono" id="t-memo"></td><td><button data-copy="t-memo">copy</button></td></tr>
+      </table>
+      <p class="note">Valid for 10 minutes, at this price. The memo binds your payment to this quote; a private claim token kept in this tab lets only you redeem it.</p>
+      <input id="txid" placeholder="Transaction id, e.g. 0.0.1234@1765000000.123456789" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#07090b;color:var(--text);font:13px var(--mono)">
+      <p><button id="redeem">2 · I've paid: get my answer</button></p>
+    </div>
+    <pre id="answer" hidden></pre>
+  </div>
+
   <h2>Try it</h2>
   <pre>curl -i "<span id="origin"></span>api/coach?q=how%20should%20I%20price%20my%20product"   # → 402 + quote
 npm run agent -- "how should I price my product?"   # pays, proves, prints the answer</pre>
 
-  <footer>Built for ETHGlobal Agentic Markets (Dec 2026). The live build includes hardening and a paying agent added after the submission deadline; the submitted version is the <code>main</code> branch. <a href="https://github.com/KaJota-inc/coach-hedera-ens">Source</a></footer>
+  <footer>Your question is forwarded to the inference seller Coach buys from. Testnet only: HBAR here has no market value. First built for ETHGlobal Agentic Markets (Dec 2026); the submitted version is the <code>main</code> branch. <a href="books">Books</a> · <a href="api/status">Status</a> · <a href=".well-known/agent-registration.json">ERC-8004 registration</a> · <a href="https://github.com/KaJota-inc/coach-hedera-ens">Source</a></footer>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -100,7 +121,40 @@ npm run agent -- "how should I price my product?"   # pays, proves, prints the a
     try { const r = await fetch("api/coach?q=demo"); $("quote").textContent = `HTTP ${r.status} ${r.statusText || "Payment Required"}\n` + JSON.stringify(await r.json(), null, 2); }
     catch { $("quote").textContent = "Could not reach /api/coach."; }
   }
-  loadFeed(); loadQuote();
+  async function loadMode() {
+    try {
+      const s = await (await fetch("api/status")).json();
+      const what = { active: "buying its own inference for every paid call", frugal: `answering from its fallback, not buying (${s.reason})`, shutdown: `paused (${s.reason})` }[s.mode] ?? s.mode;
+      $("mode").textContent = `Right now Coach is ${s.mode}: ${what}. Price ${hbar(s.priceTinybar)} ℏ; it adapts to what Coach's input costs.`;
+    } catch { $("mode").textContent = "Status unavailable."; }
+  }
+  // Wallet pay: quote → exact transfer from the visitor's own wallet → redeem with the private claim token.
+  let quote = null;
+  const show = (id, text) => { const el = $(id); el.hidden = false; el.textContent = text; };
+  $("getquote").onclick = async () => {
+    const r = await fetch(`api/coach?q=${encodeURIComponent($("q").value)}`);
+    const body = await r.json();
+    if (r.status !== 402) return show("answer", body.error ?? `HTTP ${r.status}`);
+    quote = { ...body.accepts[0], q: $("q").value };
+    $("t-to").textContent = quote.payTo;
+    $("t-amt").textContent = `${(Number(quote.maxAmountRequired) / 1e8).toFixed(8).replace(/0+$/, "").replace(/\.$/, "")} HBAR`;
+    $("t-memo").textContent = quote.extra.memo;
+    $("terms").hidden = false;
+  };
+  document.querySelectorAll("[data-copy]").forEach((b) => { b.onclick = () => navigator.clipboard.writeText($(b.dataset.copy).textContent.replace(/ HBAR$/, "")); });
+  $("redeem").onclick = async () => {
+    if (!quote) return;
+    const headers = { "x-payment": $("txid").value.trim(), "x-payment-claim": quote.extra.claimToken };
+    for (let i = 0; i < 10; i++) {          // the mirror node needs a few seconds to see a new transfer
+      const r = await fetch(`api/coach?q=${encodeURIComponent(quote.q)}`, { headers });
+      const body = await r.json();
+      if (r.ok) return show("answer", `${body.answer}\n\n(source: ${body.source})`);
+      if (!body.retryable) return show("answer", `Not redeemed: ${body.error}`);
+      show("answer", `Waiting for the mirror node to see your payment… (${body.error})`);
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+  };
+  loadFeed(); loadQuote(); loadMode();
   setInterval(loadFeed, 10000); setInterval(tick, 1000);
 </script>
 </body>

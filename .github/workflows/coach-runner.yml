@@ -1,0 +1,41 @@
+# Keeps Coach visibly alive over days, from GitHub's servers (not a laptop that sleeps).
+#   1. Liveness: /healthz and /api/status must answer; a failed run emails the repo owner.
+#   2. Activity: one paid call as the TEAM agent, so the spend loop (Coach buying its input) and the HCS ledger
+#      run daily. Team calls are labelled team in the books and never counted as revenue.
+# Off until the repo variable RUNNER_ENABLED is "true". Secrets: HEDERA_OPERATOR_ID, HEDERA_OPERATOR_KEY (the
+# team testnet payer). Variable: COACH_URL (https). The agent caps its own spend per call (MAX_PRICE_TINYBARS).
+name: coach-runner
+on:
+  schedule:
+    - cron: "17 */6 * * *" # every 6 hours, off the hour
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: coach-runner
+  cancel-in-progress: false
+jobs:
+  run:
+    if: vars.RUNNER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COACH_URL: ${{ vars.COACH_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Liveness
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --max-time 60 "$COACH_URL/healthz"
+          curl -fsS --max-time 60 "$COACH_URL/api/status" | tee status.json
+          node -e 'const s=require("./status.json"); console.log(`mode=${s.mode} price=${s.priceTinybar} balance=${s.balanceTinybar}`); if (s.mode==="shutdown") process.exit(1)'
+      - name: One paid call (team agent)
+        env:
+          HEDERA_OPERATOR_ID: ${{ secrets.HEDERA_OPERATOR_ID }}
+          HEDERA_OPERATOR_KEY: ${{ secrets.HEDERA_OPERATOR_KEY }}
+          MAX_PRICE_TINYBARS: "30000000"
+        run: node agent.mjs "What is one thing I can do this week to sell more at my market stall?"

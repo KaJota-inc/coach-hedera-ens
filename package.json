@@ -8,13 +8,19 @@
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "agent": "node --env-file=.env agent.mjs",
-    "setup-payee": "node --env-file=.env setup-payee.mjs"
+    "setup-payee": "node --env-file=.env setup-payee.mjs",
+    "mutate": "node scripts/mutate.mjs",
+    "failure-modes": "node scripts/failure-modes.mjs",
+    "setup-coach": "node --env-file=.env scripts/setup-coach.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "license": "MIT",
   "dependencies": {
-    "@hashgraph/sdk": "^2.81.0"
+    "@hashgraph/sdk": "^2.81.0",
+    "@x402/core": "^2.33.0",
+    "@x402/fetch": "^2.33.0",
+    "@x402/hedera": "^2.33.0"
   }
 }
