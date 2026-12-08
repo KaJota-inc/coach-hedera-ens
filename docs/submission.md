@@ -1,7 +1,8 @@
 # Submission text (draft, about 2,000 characters)
 
 Paste-ready. Before submitting, re-check every number against the live `/books` page and HashScan: the
-figures below are from 7 Dec 2026 testnet measurements, and deployment is still pending.
+figures below are from Coach's first live paid call on 8 Dec 2026 (testnet); Coach is deployed at
+https://kajota-hub.onrender.com/coach-hedera/.
 
 ---
 
@@ -17,7 +18,7 @@ To answer, Coach buys a chat completion from another x402 agent on Hedera with i
 
 When money runs low, Coach degrades gracefully. It stops buying and answers from a free fallback, and below a hard floor it stops quoting while still honouring payments already quoted.
 
-**Economics, per call:** 0.1 ℏ in, about 0.0616 ℏ for inference and about 0.005 ℏ for an HCS ledger message out, leaving 0.033 ℏ (33%). The seller prices in dollars, so Coach's price adapts when HBAR moves. Every quote binds its price, so nobody can pay an old one.
+**Economics, per call (first live call, 8 Dec):** 0.1 ℏ in, 0.0632 ℏ for inference and 0.0065 ℏ for an HCS ledger message out, leaving 0.0304 ℏ (30%). The seller prices in dollars, so Coach's price adapts when HBAR moves. Every quote binds its price, so nobody can pay an old one.
 
 **Books anyone can audit:** `/books` rebuilds revenue, costs, net and runway from the mirror node, and every row is a HashScan link.
 - **Revenue** counts only redeemed, full-price payments from outside accounts. Our own test calls are listed but never counted.
@@ -30,4 +31,4 @@ When money runs low, Coach degrades gracefully. It stops buying and answers from
 - A payee written `0.0.05005` made every payment look underpaid.
 - Spelling variants of one transaction id bought several calls.
 
-133 tests; every guard is mutation-checked; independently reviewed.
+174 tests; every guard is mutation-checked (175 of 175 mutants caught); independently reviewed. Live on testnet as ERC-8004 agent 631.

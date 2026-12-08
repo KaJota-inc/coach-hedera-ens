@@ -6,33 +6,33 @@ A customer (an agent, or a person with any Hedera wallet) asks a question and ge
 
 First built for **ETHGlobal Agentic Markets** (Dec 2026) · [Showcase](https://ethglobal.com/showcase/coach-x402-on-hedera-ny4f9) · [v1 demo video](https://youtu.be/zUAZzEKEctE)
 
-> **Status (7 Dec 2026).** v2 is on branch `v2`. It is tested (133 tests, mutation-checked) and independently reviewed but **not yet deployed**. Coach's own account, its ledger topic and its ERC-8004 registration are scripted and **not yet created**. No outside customer has paid yet, and the books will say so. The judged v1 submission is `main` (`3653d35`) and is unchanged.
+> **Status (8 Dec 2026).** v2 is **live on Hedera testnet** at [kajota-hub.onrender.com/coach-hedera](https://kajota-hub.onrender.com/coach-hedera/), built from this branch (`post-submission`). It has 174 tests, catches 175 of 175 mutants and has been independently reviewed. Coach's account is `0.0.11787610`, its ledger is HCS topic [`0.0.11787611`](https://hashscan.io/testnet/topic/0.0.11787611), and it is ERC-8004 **agent 631** ([registration](https://hashscan.io/testnet/transaction/1796764457.853630034)). Its first paid call, with input bought and recorded, is in the table below. No outside customer has paid yet, and [`/books`](https://kajota-hub.onrender.com/coach-hedera/books) says so. The judged v1 submission is `main` (`3653d35`) and is unchanged.
 
 ## Old versus new
 
-| | v1 (submitted, `main`) | v2 (this branch) |
+| | v1 (submitted, `main`) | v2 (`post-submission`, live) |
 |---|---|---|
 | Earns | HBAR per call, verified on the mirror node | Same, plus a pay-from-your-own-wallet path (no signing needed) |
 | Spends | Nothing; holds no key | Buys one inference call per paid call from another x402 agent, from its own account |
 | Price | Fixed 0.1 ℏ | Adapts to what its input costs, and each quote is honoured at the price it was issued at |
 | Revenue claims | A feed of payments, with team tests tagged | Books that count only redeemed, full-price payments from **outside** accounts; costs include every fee |
 | Record | Mirror node only | Plus one HCS ledger message per call, submitted with Coach's key |
-| Identity | None | ERC-8004 registration file, with a registration script for the Hedera testnet IdentityRegistry |
+| Identity | None | ERC-8004 agent 631 on the Hedera testnet IdentityRegistry, owned by Coach's own account; registration file served at `/.well-known/agent-registration.json` |
 | When money runs low | n/a | Frugal: stops buying and answers from its fallback. Shutdown: stops quoting (503); already-quoted payments are still honoured |
 | Liveness | Manual | Scheduled runner (liveness check plus one team-labelled call every 6 h) and a "Today" strip on `/books` |
 
 ## The economic model
 
-These are measured testnet figures. The exchange rate is from the mirror node on 7 Dec 2026: 1 ℏ = $0.0497.
+These are the on-chain figures from Coach's first live paid call (8 Dec 2026, testnet). The exchange rate is from the mirror node that day: 1 ℏ = $0.0484.
 
-| Per paid call | tinybar | ℏ | USD |
-|---|---:|---:|---:|
-| Revenue: the floor price | 10,000,000 | 0.1 | $0.00497 |
-| Input: one chat completion from the seller (priced at $0.003, paid in HBAR; quoted 6,160,041–6,209,290 tinybar on 7 Dec) | −6,160,041 | −0.0616 | −$0.00306 |
-| Ledger: one HCS message (≈498,000 tinybar measured on testnet by our research pass; Coach's own books will show the real figure) | −498,000 | −0.0050 | −$0.00025 |
-| **Gross margin** | **3,341,959** | **0.0334** | **$0.00166 (33%)** |
+| Per paid call | tinybar | ℏ | USD | On chain |
+|---|---:|---:|---:|---|
+| Revenue: the floor price | 10,000,000 | 0.1 | $0.00484 | [payment](https://hashscan.io/testnet/transaction/1796764346.708691104) |
+| Input: one chat completion from the seller (priced at $0.003, paid in HBAR; quotes ranged 6,160,041–6,315,877 tinybar on 7–8 Dec) | −6,315,877 | −0.0632 | −$0.00306 | [purchase](https://hashscan.io/testnet/transaction/1796764353.009485104) |
+| Ledger: one HCS message | −645,746 | −0.0065 | −$0.00031 | [message #1](https://hashscan.io/testnet/transaction/1796764353.789907607) |
+| **Gross margin** | **3,038,377** | **0.0304** | **$0.00147 (30%)** | |
 
-The facilitator pays the network fee on Coach's purchase, and the customer pays the fee on their own payment. The arithmetic: 10,000,000 − 6,160,041 − 498,000 = 3,341,959.
+The facilitator pays the network fee on Coach's purchase, and the customer pays the fee on their own payment. The arithmetic: 10,000,000 − 6,315,877 − 645,746 = 3,038,377.
 
 **Adaptive price.** The quote is `max(floor, (input + overhead) × 1.3)`, capped at `PRICE_MAX_TINYBARS`. The overhead is 1,000,000 tinybar, a deliberately generous allowance for the ledger. The seller prices in dollars, so when HBAR falls the input costs more HBAR. Above 6,692,308 tinybar of input, the price rises: (6,692,308 + 1,000,000) × 1.3 = 10,000,000.
 
@@ -169,7 +169,7 @@ Requires Node 22+.
 
 ```bash
 npm install
-npm test                 # 133 tests: stubbed mirror node and seller, no network
+npm test                 # 174 tests: stubbed mirror node and seller, no network
 npm run failure-modes    # replays the three incidents against the current code
 npm run mutate           # removes each guard in turn; every mutant must be caught
 npm start                # http://localhost:4021 (earns only; spends nothing without COACH_ACCOUNT_KEY)
