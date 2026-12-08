@@ -26,13 +26,13 @@ if (existsSync(out)) { console.error(`${out} already exists; refusing to overwri
 const mirror = process.env.HEDERA_MIRROR || "https://testnet.mirrornode.hedera.com";
 const opBalance = await fetch(`${mirror}/api/v1/accounts/${HEDERA_OPERATOR_ID}?transactions=false`).then((r) => r.json()).then((a) => a.balance?.balance).catch(() => null);
 if (!Number.isSafeInteger(opBalance)) { console.error("Could not read the operator's balance from the mirror node; try again."); process.exit(1); }
-const needTinybar = hbar * 1e8 + 1e8; // the initial balance plus 1 HBAR headroom for fees
+const needTinybar = hbar * 1e8 + 1.5e8; // the initial balance plus the alias account-create fee (~1.03 HBAR measured 8 Dec 2026) and headroom
 if (opBalance < needTinybar) {
   console.error(`Operator ${HEDERA_OPERATOR_ID} holds ${(opBalance / 1e8).toFixed(2)} HBAR; funding ${hbar} needs about ${needTinybar / 1e8}. Top it up from the testnet faucet, or fund less.`);
   process.exit(1);
 }
 console.log(`Network: Hedera TESTNET. Operator ${HEDERA_OPERATOR_ID} (${(opBalance / 1e8).toFixed(2)} HBAR) will fund a new Coach account with ${hbar} HBAR.`);
-console.log("Coach will then create its ledger topic (submit key = Coach's key), paying ~0.2 HBAR itself, so the cost shows in its books.");
+console.log("Coach will then create its ledger topic (submit key = Coach's key), paying ~0.41 HBAR itself (measured 8 Dec 2026), so the cost shows in its books.");
 console.log(`The key goes to ${out} (mode 0600) and is never printed.`);
 if (!go) { console.log("\nDry run: nothing submitted. Re-run with --yes to do it."); process.exit(0); }
 
