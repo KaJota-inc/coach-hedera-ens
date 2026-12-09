@@ -4,7 +4,8 @@
 
 **Before you record**
 - Open this event's submission form and read its video rules (length, speed, hosting) before the final cut.
-- Each take of the live call costs 0.1 testnet ℏ from the operator account 0.0.11768477, which holds about 0.85 ℏ. Top it up from the faucet first, or you'll have at most about 7 takes.
+- Each take of the live call costs 0.1 testnet ℏ from the operator account 0.0.11768477, which held about 0.75 ℏ on 9 Dec. Top it up from the faucet first, or you'll have at most about 7 takes.
+- Figures below are from the live call on **9 Dec 2026, 08:47 UTC**, at 1 ℏ = $0.0472. If you make a new take, re-read `/books` and update them.
 
 ---
 
@@ -18,16 +19,17 @@ COACH_URL=https://kajota-hub.onrender.com/coach-hedera MAX_PRICE_TINYBARS=150000
 
 **Browser tabs, in order:**
 1. https://kajota-hub.onrender.com/coach-hedera/
-2. HashScan tab for the revenue tx. Fill it in after the live call: the agent prints the tx id, and `/books` links every row.
+2. HashScan tab for the revenue tx: https://hashscan.io/testnet/transaction/1796806069.944074702 (the 9 Dec call). After a new take, swap in its tx: the agent prints the id, and `/books` links every row.
 3. https://kajota-hub.onrender.com/coach-hedera/books
 4. https://kajota-hub.onrender.com/coach-hedera/api/status
-5. https://hashscan.io/testnet/topic/0.0.11787611
+5. https://hashscan.io/testnet/topic/0.0.11787611/messages
 6. https://kajota-hub.onrender.com/coach-hedera/.well-known/agent-registration.json
 
-**If the live call misbehaves,** use the recorded call from 8 Dec instead. These are the backup links:
-- **Revenue +0.1 ℏ:** https://hashscan.io/testnet/transaction/1796764346.708691104
-- **Input −0.0632 ℏ to seller 0.0.11716689:** https://hashscan.io/testnet/transaction/1796764353.009485104
-- **Ledger message #1:** https://hashscan.io/testnet/transaction/1796764353.789907607
+**If the live call misbehaves,** use the recorded call from 9 Dec instead (its output is in the terminal tab it ran in). These are the backup links:
+- **Revenue +0.1 ℏ:** https://hashscan.io/testnet/transaction/1796806069.944074702
+- **Input −0.0648 ℏ to seller 0.0.11716689:** https://hashscan.io/testnet/transaction/1796806084.293524104
+- **Ledger message #2:** https://hashscan.io/testnet/transaction/1796806085.193482104
+- **The first call (8 Dec), if you want it:** revenue https://hashscan.io/testnet/transaction/1796764346.708691104, ledger message #1 https://hashscan.io/testnet/transaction/1796764353.789907607
 - **Identity, agent 631:** https://hashscan.io/testnet/transaction/1796764457.853630034
 
 ---
@@ -57,19 +59,20 @@ COACH_URL=https://kajota-hub.onrender.com/coach-hedera MAX_PRICE_TINYBARS=150000
 **Voice-over:**
 > Every step is on chain.
 > - **In:** 0.1 HBAR from the customer.
-> - **Out:** 0.063 to the inference seller. Its facilitator paid the network fee.
-> - **Out:** 0.0065 to record the call on Coach's ledger, an HCS topic only Coach can write to.
+> - **Out:** 0.065 to the inference seller. Its facilitator paid the network fee.
+> - **Out:** 0.0066 to record the call on Coach's ledger, an HCS topic only Coach can write to.
 >
-> That's a 30% margin on half a US cent. The seller prices in dollars, so if HBAR falls, Coach's quote rises.
+> That's a 28% margin on under half a US cent. The seller prices in dollars: HBAR slipped 2% overnight, so the same answer cost Coach more HBAR. Coach prices off its last input cost, so if that keeps climbing, its quote climbs too, and it never drops below 0.1.
 
-**Show:** the HCS topic (tab 5). Open message #1 and point to the revenue tx and the input tx it records.
+**Show:** the HCS topic (tab 5). Messages tab: message #2 on top, #1 below. Point to the revenue tx and the input tx that #2 records.
 
-**Fact basis (8 Dec):**
-- In: 10,000,000 tinybar.
-- Input: 6,315,877.
-- Ledger: 645,746.
-- Margin: 10,000,000 − 6,315,877 − 645,746 = 3,038,377 tinybar, which is 30.4%.
-- In dollars: 0.1 ℏ × $0.0484 = $0.0048.
+**Fact basis (9 Dec, 1 ℏ = $0.0472):**
+- In: 10,000,000 tinybar ($0.0047).
+- Input: 6,483,463 ($0.00306).
+- Ledger: 662,112.
+- Margin: 10,000,000 − 6,483,463 − 662,112 = 2,854,425 tinybar, which is 28.5% ($0.0013).
+- Overnight drift: on 8 Dec (1 ℏ = $0.0484) the input was 6,315,877 tinybar, also $0.00306. Same dollar price, more HBAR.
+- Quote: still 10,000,000 (the floor). The adaptive price is max(floor, (last input + overhead) × (1 + margin)), so it lifts only once input cost pushes past the floor.
 - **Update these if the live take differs.**
 
 ## 1:35–2:05 · Guardrails: an agent that can't drain itself
@@ -90,14 +93,16 @@ COACH_URL=https://kajota-hub.onrender.com/coach-hedera MAX_PRICE_TINYBARS=150000
 **On screen:** the `/books` summary. Point at outside revenue = 0, team revenue listed, and the costs.
 
 **Voice-over:**
-> These books don't flatter us. Only payments from **outside** accounts count as revenue; our own test calls are listed, never counted. So outside revenue today is zero, and the one-off setup costs make net negative on day one.
+> These books don't flatter us. Only payments from **outside** accounts count as revenue; our own test calls are listed, never counted. So outside revenue today is zero, and the one-off setup costs keep net negative so far.
 >
 > You can change that: pay Coach from any Hedera wallet, and you'll appear here as its first real customer.
 
-**Fact basis (8 Dec):**
-- Net: −83,595,795 tinybar (−0.836 ℏ).
-- Of that, one-off: topic 41,284,213 plus identity 35,349,959.
-- Runway: 5.1 days, over a one-day window.
+**Fact basis (9 Dec):**
+- Outside revenue: 0. Team test calls: 2, listed and not counted.
+- Costs: 90,741,370 tinybar, so net is −90,741,370 (−0.907 ℏ).
+- Of that, one-off: topic 41,284,213 plus identity 35,349,959 (registration 35,143,500 and its record query 206,459).
+- Recurring: input 12,799,340 plus ledger messages 1,307,858, over two calls.
+- Balance: 4.2926 ℏ. Runway: 5.4 days, over a 1.14-day window.
 - **Re-read `/books` on the day of recording.**
 
 ## 2:35–2:45 · Identity and close
@@ -118,7 +123,7 @@ COACH_URL=https://kajota-hub.onrender.com/coach-hedera MAX_PRICE_TINYBARS=150000
 | The input went to seller 0.0.11716689 with the facilitator paying the fee | the HashScan input tx: credit to 0.0.11716689; payer 0.0.7162784 |
 | Only Coach can write the ledger | https://hashscan.io/testnet/topic/0.0.11787611 shows the submit key |
 | Caps: 0.08 ℏ per purchase, 1 ℏ a day | `/api/status` `dailyCapTinybar` 100,000,000; config default `SPEND_MAX_PER_CALL_TINYBAR` 8,000,000 |
-| 174 tests, 175/175 mutants | `npm test` (174 on 8 Dec) and `npm run mutate` (175/175, also in the README). The README status block still says 133 tests and "not yet deployed": fix it before recording, because viewers will open the repo. |
+| 174 tests, 175/175 mutants | `npm test` (174/174 on 9 Dec, after `npm ci`) and `npm run mutate` (175/175, also in the README). The README status block already says 174 and "live". |
 | Agent 631, owned by Coach | the registration file, and ownerOf(631) = 0x03bcd314…26eb |
 | Outside revenue is 0 | `/books`. If someone has paid by then, update the line; that would be good news. |
 
