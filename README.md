@@ -4,7 +4,7 @@
 
 A customer (an agent, or a person with any Hedera wallet) asks a question and gets **HTTP 402 Payment Required** with a price. They pay in HBAR on **Hedera testnet**, and Coach answers exactly once per payment. To answer, Coach buys a chat completion from a third-party x402 seller on Hedera with **its own account**, under a spend policy enforced in code. Every call is then written to an **HCS topic** only Coach can write to, and the profit and loss is rebuilt from the public mirror node at [`/books`](#endpoints).
 
-First built for **ETHGlobal Agentic Markets** (Dec 2026) · [Showcase](https://ethglobal.com/showcase/coach-x402-on-hedera-ny4f9) · [v1 demo video](https://youtu.be/zUAZzEKEctE)
+First built for **ETHGlobal Agentic Markets** (Dec 2026) · [Showcase](https://ethglobal.com/showcase/coach-x402-on-hedera-ny4f9) · [v1 demo video](https://youtu.be/zUAZzEKEctE) · **[v2 demo video](https://youtu.be/3OKA9-znw5M)** (3:17, live call on testnet, 9 Dec 2026)
 
 > **Status (8 Dec 2026).** v2 is **live on Hedera testnet** at [kajota-hub.onrender.com/coach-hedera](https://kajota-hub.onrender.com/coach-hedera/), built from this branch (`post-submission`). It has 174 tests, catches 175 of 175 mutants and has been independently reviewed. Coach's account is `0.0.11787610`, its ledger is HCS topic [`0.0.11787611`](https://hashscan.io/testnet/topic/0.0.11787611), and it is ERC-8004 **agent 631** ([registration](https://hashscan.io/testnet/transaction/1796764457.853630034)). Its first paid call, with input bought and recorded, is in the table below. No outside customer has paid yet, and [`/books`](https://kajota-hub.onrender.com/coach-hedera/books) says so. The judged v1 submission is `main` (`3653d35`) and is unchanged.
 
