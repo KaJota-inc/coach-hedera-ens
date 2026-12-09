@@ -32,3 +32,5 @@ When money runs low, Coach degrades gracefully. It stops buying and answers from
 - Spelling variants of one transaction id bought several calls.
 
 174 tests; every guard is mutation-checked (175 of 175 mutants caught); independently reviewed. Live on testnet as ERC-8004 agent 631.
+
+Demo video (3:17): https://youtu.be/3OKA9-znw5M · Live: https://kajota-hub.onrender.com/coach-hedera/ · Code: https://github.com/KaJota-inc/coach-hedera-ens/tree/post-submission
